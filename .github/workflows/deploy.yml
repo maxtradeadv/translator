@@ -26,6 +26,16 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN2 }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.173.1'
           command: deploy
       - name: Verify live page
-        run: curl --fail --retry 5 --retry-delay 5 --silent --show-error https://translator.maxsave.workers.dev/ | grep -q 'MAXSAVE Translator'
+        run: |
+          for attempt in $(seq 1 8); do
+            if curl -fsSL --max-time 20 https://translator.maxsave.workers.dev/ -o /tmp/translator.html && grep -q 'MAXSAVE Translator' /tmp/translator.html; then
+              echo "Live page verified"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Live page content mismatch or unavailable"
+          exit 1
