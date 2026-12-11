@@ -21,6 +21,7 @@ jobs:
           node --check worker.mjs
           node --input-type=module --check < public/app.js
           node --check public/local.mjs
+          node --check public/pdf-overlay.mjs
           node --check public/sw.js
       - name: Deploy Worker
         uses: cloudflare/wrangler-action@v3
@@ -32,7 +33,7 @@ jobs:
       - name: Verify live page
         run: |
           for attempt in $(seq 1 8); do
-            if curl -fsSL --max-time 20 https://translator.maxsave.workers.dev/ -o /tmp/translator.html && grep -q 'Tanpa API key' /tmp/translator.html; then
+            if curl -fsSL --max-time 20 https://translator.maxsave.workers.dev/ -o /tmp/translator.html && grep -q 'PDF → PDF' /tmp/translator.html; then
               echo "Live page verified"
               exit 0
             fi
