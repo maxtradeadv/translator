@@ -1,28 +1,891 @@
 // Local PDF visual reconstruction. No document leaves the browser.
-const OCR={en:'eng',id:'ind',ja:'jpn',zh:'chi_sim',ko:'kor',de:'deu',fr:'fra',es:'spa',ar:'ara',ru:'rus',th:'tha',vi:'vie','zh-TW':'chi_tra'};
-function bounds(x,y,w,h,c){const l=Math.max(0,Math.floor(x)),t=Math.max(0,Math.floor(y)),r=Math.min(c.width,Math.ceil(x+w)),b=Math.min(c.height,Math.ceil(y+h));return {x:l,y:t,w:r-l,h:b-t}}
-function background(ctx,b){const x=Math.max(0,b.x-2),y=Math.max(0,b.y-2),p=ctx.getImageData(x,y,1,1).data;return 'rgb('+p[0]+','+p[1]+','+p[2]+')'}
-function wrap(ctx,text,width){const tokens=text.match(/\S+\s*|\s+/gu)||[];const lines=[];let line='';for(const token of tokens){if(ctx.measureText(line+token).width<=width){line+=token;continue}if(line.trim())lines.push(line.trimEnd());line='';for(const ch of token){if(line&&ctx.measureText(line+ch).width>width){lines.push(line);line=''}line+=ch}}if(line.trim())lines.push(line.trimEnd());return lines}
-function paint(ctx,b,text,target){const bg=b.bg||background(ctx,b);const family='Arial, "Noto Sans", sans-serif';const box=b.clean||b;let size=b.fontSize||b.h*.78;const initial=size;ctx.save();ctx.beginPath();ctx.rect(box.x,box.y,box.w,box.h);ctx.clip();const font=()=>ctx.font=(b.bold?'bold ':'')+size+'px '+family; font();while(!b.paragraph&&ctx.measureText(text).width>box.w-2&&size>initial*.55){size*=.96;font()}let lines=[text];if(b.paragraph||ctx.measureText(text).width>box.w-2){lines=wrap(ctx,text,box.w-2);while(lines.length*size*1.12>box.h&&size>1){size*=.95;font();lines=wrap(ctx,text,box.w-2)}}const metrics=ctx.measureText('国Ag');const ascent=metrics.actualBoundingBoxAscent||size*.8,descent=metrics.actualBoundingBoxDescent||size*.2;const lineH=size*1.12;const top=box.y+Math.max(0,(box.h-(ascent+descent+(lines.length-1)*lineH))/2);ctx.fillStyle=bg;ctx.fillRect(box.x,box.y,box.w,box.h);ctx.fillStyle=b.ink||'#111';ctx.direction=['ar','he','ur'].includes(target)?'rtl':'ltr';ctx.textAlign=ctx.direction==='rtl'?'right':b.center?'center':'left';ctx.textBaseline='alphabetic';for(let i=0;i<lines.length;i++)ctx.fillText(lines[i],ctx.direction==='rtl'?box.x+box.w-1:b.center?box.x+box.w/2:b.x,top+ascent+i*lineH,box.w-2);ctx.restore()}
-function cleanBox(ctx,b,regions,canvas){const pad=Math.max(2,Math.round(b.h*.15));let l=Math.max(0,b.x-pad),r=Math.min(canvas.width,b.x+b.w+pad),t=Math.max(0,b.y-pad),bottom=Math.min(canvas.height,b.y+b.h+pad);for(const q of regions){if(q===b)continue;if(q.y<bottom&&q.y+q.h>t){if(q.x+q.w<=b.x)l=Math.max(l,q.x+q.w);if(q.x>=b.x+b.w)r=Math.min(r,q.x)}if(q.x<r&&q.x+q.w>l){if(q.y+q.h<=b.y)t=Math.max(t,q.y+q.h);if(q.y>=b.y+b.h)bottom=Math.min(bottom,q.y)}}const candidate={x:l,y:t,w:r-l,h:bottom-t};const p=profile(ctx,candidate);const original=profile(ctx,b);return p.bg===original.bg&&p.uniform>=.60?candidate:b}
-function profile(ctx,b){const d=ctx.getImageData(b.x,b.y,b.w,b.h).data;const hist=new Map(),samples=new Map();for(let i=0;i<d.length;i+=16){const k=[d[i],d[i+1],d[i+2]].map(v=>Math.min(255,Math.round(v/24)*24)).join(',');hist.set(k,(hist.get(k)||0)+1);if(!samples.has(k))samples.set(k,[d[i],d[i+1],d[i+2]])}const sorted=[...hist].sort((a,b)=>b[1]-a[1]);const bg=sorted[0]?.[0].split(',').map(Number)||[255,255,255];const dist=k=>k.split(',').map(Number).reduce((s,v,i)=>s+Math.abs(v-bg[i]),0);const ink=sorted.find(([k,n])=>dist(k)>105&&n>2);return {bg:'rgb('+(samples.get(sorted[0]?.[0])||bg).join(',')+')',uniform:(sorted[0]?.[1]||0)/(d.length/16),ink:ink?'rgb('+(samples.get(ink[0])||ink[0].split(',')).join(',')+')':null}}
-const jaTerms={'No Rekening':'口座番号','Hasil Pengembangan':'運用収益','Total Hasil Pengembangan':'運用収益合計','Porsi Pribadi':'個人負担分','Porsi Perusahaan':'会社負担分','Iuran Pribadi':'個人拠出金','Saldo Awal':'期首残高','Keterangan':'項目','Tanggal Cetak':'印刷日','Total Akumulasi Iuran':'累計拠出金','Total Pengalihan Dana':'資金移管額合計','Total Saldo':'残高合計','Ringkasan Saldo':'残高概要','Biaya Administrasi Kepesertaan':'加入者管理手数料','Biaya Pengelolaan Dana':'資産運用手数料','Paket Investasi':'運用プラン','Tanggal Lahir':'生年月日','Usia Pensiun Normal':'標準退職年齢','Tanggal Pensiun Normal':'標準退職日','Periode Rekening Koran':'取引明細対象期間','Account Statement':'取引明細書'};
-function protectedText(s){const t=s.trim();return /^(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|BNI|DPLK BNI|wondr by BNI)$/i.test(t)||/^(?:https?:\/\/|www\.)|@|^[\d\s.,:/()+%−-]+$/.test(t)||/^[A-Z][A-Z .,'-]{4,}$/.test(t)&&!['ACCOUNT STATEMENT'].includes(t)}
-function numberTokens(s){return (s.match(/\d+(?:[.,:/-]\d+)*/g)||[]).sort().join('|')}
-const extraJa={
-'Saldo':'残高','Pribadi':'個人','Perusahaan':'法人','Tanggal':'日付','Jenis':'種類','Transaksi':'取引','Nilai Transaksi':'取引金額','Harga Per Unit(Rp)':'1口当たり価格（Rp）','NAB':'純資産価額','Unit':'口数','Akad':'契約','Tanpa Biaya':'無料','Biaya':'手数料','Informasi Untuk Anda':'お客様へのご案内','Program Pensiun Iuran Pasti - Syariah':'イスラム法準拠の確定拠出年金制度','melalui':'を通じて','DPLK Simponi melalui':'DPLK Simponiを','Maksimalkan Investasi':'投資を最大限に活用','Kolektif/Perusahaan sebesar Rp1.000,- /bulan':'団体・法人：月額 Rp1.000,-','Perorangan sebesar Rp1.500,- /bulan':'個人：月額 Rp1.500,-','Kolektif/Perusahaan sebesar 0,0625 /bulan':'団体・法人：月額 0,0625','Perorangan sebesar 0,079 /bulan':'個人：月額 0,079','setiap 1 bulan sekali, setelah 6 bulan kepesertaan)':'加入から6か月経過後、月1回変更可能）'};
-Object.assign(jaTerms,extraJa,{'Kepada Yth,':'お客様へ','Kepada Yth.':'お客様へ','Pos':'郵便','Usia Pensiun Normal':'通常退職年齢','Deposito Syariah':'イスラム法準拠の定期預金','Pasar Uang Syariah':'イスラム短期金融市場','Obligasi Syariah':'イスラム債券','Tanpa Biaya':'手数料無料','Hubungi Layanan 24 Jam BNI Call':'24時間対応のBNI Callへお問い合わせください'}); 
+const OCR = {
+  en: "eng",
+  id: "ind",
+  ja: "jpn",
+  zh: "chi_sim",
+  ko: "kor",
+  de: "deu",
+  fr: "fra",
+  es: "spa",
+  ar: "ara",
+  ru: "rus",
+  th: "tha",
+  vi: "vie",
+  "zh-TW": "chi_tra",
+};
+function bounds(x, y, w, h, c) {
+  const l = Math.max(0, Math.floor(x)),
+    t = Math.max(0, Math.floor(y)),
+    r = Math.min(c.width, Math.ceil(x + w)),
+    b = Math.min(c.height, Math.ceil(y + h));
+  return { x: l, y: t, w: r - l, h: b - t };
+}
+function background(ctx, b) {
+  const x = Math.max(0, b.x - 2),
+    y = Math.max(0, b.y - 2),
+    p = ctx.getImageData(x, y, 1, 1).data;
+  return "rgb(" + p[0] + "," + p[1] + "," + p[2] + ")";
+}
+function wrap(ctx, text, width) {
+  const tokens = text.match(/\S+\s*|\s+/gu) || [];
+  const lines = [];
+  let line = "";
+  for (const token of tokens) {
+    if (ctx.measureText(line + token).width <= width) {
+      line += token;
+      continue;
+    }
+    if (line.trim()) lines.push(line.trimEnd());
+    line = "";
+    for (const ch of token) {
+      if (line && ctx.measureText(line + ch).width > width) {
+        lines.push(line);
+        line = "";
+      }
+      line += ch;
+    }
+  }
+  if (line.trim()) lines.push(line.trimEnd());
+  return lines;
+}
+// Keep horizontal rules crossing a text box, including white rules on shaded tables.
+function clearText(ctx, box, bg) {
+  const { x, y, w, h } = box;
+  const before = ctx.getImageData(x, y, w, h);
+  ctx.fillStyle = bg;
+  ctx.fillRect(x, y, w, h);
+  if (w < 12) return;
+  const data = before.data;
+  for (let row = 0; row < h; row++) {
+    if (row > h * 0.28 && row < h * 0.76) continue;
+    const start = 4 * row * w;
+    let same = 0;
+    for (let i = start; i < start + 4 * w; i += 4) {
+      if (
+        Math.abs(data[i] - data[start]) +
+          Math.abs(data[i + 1] - data[start + 1]) +
+          Math.abs(data[i + 2] - data[start + 2]) <
+        15
+      )
+        same++;
+    }
+    // Repaint the dominant rule colour, never copy isolated glyph fragments.
+    if (same >= w * 0.96) {
+      ctx.fillStyle =
+        "rgb(" +
+        data[start] +
+        "," +
+        data[start + 1] +
+        "," +
+        data[start + 2] +
+        ")";
+      ctx.fillRect(x, y + row, w, 1);
+    }
+  }
+}
+function paint(ctx, b, text, target, measureOnly = false) {
+  const bg = b.bg || background(ctx, b);
+  const family = 'Arial, "Noto Sans", sans-serif';
+  const box = b.clean || b;
+  let size = b.fontSize || b.h * 0.78;
+  const initial = size;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(box.x, box.y, box.w, box.h);
+  ctx.clip();
+  const font = () =>
+    (ctx.font = (b.bold ? "bold " : "") + size + "px " + family);
+  font();
+  while (
+    !b.paragraph &&
+    ctx.measureText(text).width > box.w - 2 &&
+    size > initial * 0.55
+  ) {
+    size *= 0.96;
+    font();
+  }
+  let lines = [text];
+  if (b.paragraph || ctx.measureText(text).width > box.w - 2) {
+    lines = wrap(ctx, text, box.w - 2);
+    while (lines.length * size * 1.12 > box.h && size > 1) {
+      size *= 0.95;
+      font();
+      lines = wrap(ctx, text, box.w - 2);
+    }
+  }
+  if (size < initial * 0.6 || lines.length * size * 1.12 > box.h + 1) {
+    ctx.restore();
+    return false;
+  }
+  if (measureOnly) {
+    ctx.restore();
+    return true;
+  }
+  const metrics = ctx.measureText("国Ag");
+  const ascent = metrics.actualBoundingBoxAscent || size * 0.8,
+    descent = metrics.actualBoundingBoxDescent || size * 0.2;
+  const lineH = size * 1.12;
+  const top =
+    box.y +
+    Math.max(0, (box.h - (ascent + descent + (lines.length - 1) * lineH)) / 2);
+  clearText(ctx, box, bg);
+  ctx.fillStyle = b.ink || "#111";
+  ctx.direction = ["ar", "he", "ur"].includes(target) ? "rtl" : "ltr";
+  ctx.textAlign =
+    ctx.direction === "rtl" ? "right" : b.center ? "center" : "left";
+  ctx.textBaseline = "alphabetic";
+  for (let i = 0; i < lines.length; i++)
+    ctx.fillText(
+      lines[i],
+      ctx.direction === "rtl"
+        ? box.x + box.w - 1
+        : b.center
+          ? box.x + box.w / 2
+          : b.x,
+      top + ascent + i * lineH,
+      box.w - 2,
+    );
+  ctx.restore();
+  return true;
+}
+function cleanBox(ctx, b, regions, canvas) {
+  const pad = Math.max(2, Math.round(b.h * (b.ocr ? 0.24 : 0.15)));
+  let l = Math.max(0, b.x - pad),
+    r = Math.min(canvas.width, b.x + b.w + pad),
+    t = Math.max(0, b.y - pad),
+    bottom = Math.min(canvas.height, b.y + b.h + pad);
+  for (const q of regions) {
+    if (q === b) continue;
+    if (q.y < bottom && q.y + q.h > t) {
+      if (q.x + q.w <= b.x) l = Math.max(l, q.x + q.w);
+      if (q.x >= b.x + b.w) r = Math.min(r, q.x);
+    }
+    if (q.x < r && q.x + q.w > l) {
+      if (q.y + q.h <= b.y) t = Math.max(t, q.y + q.h);
+      if (q.y >= b.y + b.h) bottom = Math.min(bottom, q.y);
+    }
+  }
+  const candidate = { x: l, y: t, w: r - l, h: bottom - t };
+  const p = profile(ctx, candidate);
+  const original = profile(ctx, b);
+  return p.bg === original.bg && p.uniform >= 0.6 ? candidate : b;
+}
+function profile(ctx, b) {
+  const d = ctx.getImageData(b.x, b.y, b.w, b.h).data;
+  const hist = new Map(),
+    samples = new Map();
+  for (let i = 0; i < d.length; i += 16) {
+    const k = [d[i], d[i + 1], d[i + 2]]
+      .map((v) => Math.min(255, Math.round(v / 24) * 24))
+      .join(",");
+    hist.set(k, (hist.get(k) || 0) + 1);
+    if (!samples.has(k)) samples.set(k, [d[i], d[i + 1], d[i + 2]]);
+  }
+  const sorted = [...hist].sort((a, b) => b[1] - a[1]);
+  const bg = sorted[0]?.[0].split(",").map(Number) || [255, 255, 255];
+  const dist = (k) =>
+    k
+      .split(",")
+      .map(Number)
+      .reduce((s, v, i) => s + Math.abs(v - bg[i]), 0);
+  const ink = sorted.find(([k, n]) => dist(k) > 105 && n > 2);
+  return {
+    bg: "rgb(" + (samples.get(sorted[0]?.[0]) || bg).join(",") + ")",
+    uniform: (sorted[0]?.[1] || 0) / (d.length / 16),
+    ink: ink
+      ? "rgb(" + (samples.get(ink[0]) || ink[0].split(",")).join(",") + ")"
+      : null,
+  };
+}
+const jaTerms = {
+  "No Rekening": "口座番号",
+  "Hasil Pengembangan": "運用収益",
+  "Total Hasil Pengembangan": "運用収益合計",
+  "Porsi Pribadi": "個人負担分",
+  "Porsi Perusahaan": "会社負担分",
+  "Iuran Pribadi": "個人拠出金",
+  "Saldo Awal": "期首残高",
+  Keterangan: "項目",
+  "Tanggal Cetak": "印刷日",
+  "Total Akumulasi Iuran": "累計拠出金",
+  "Total Pengalihan Dana": "資金移管額合計",
+  "Total Saldo": "残高合計",
+  "Ringkasan Saldo": "残高概要",
+  "Biaya Administrasi Kepesertaan": "加入者管理手数料",
+  "Biaya Pengelolaan Dana": "資産運用手数料",
+  "Paket Investasi": "運用プラン",
+  "Tanggal Lahir": "生年月日",
+  "Usia Pensiun Normal": "標準退職年齢",
+  "Tanggal Pensiun Normal": "標準退職日",
+  "Periode Rekening Koran": "取引明細対象期間",
+  "Account Statement": "取引明細書",
+};
+function protectedText(s) {
+  const t = s.trim();
+  return (
+    /^(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|BNI|DPLK BNI|wondr by BNI)$/i.test(
+      t,
+    ) ||
+    /^(?:https?:\/\/|www\.)|@|^[\d\s.,:/()+%−-]+$/.test(t) ||
+    (/^[A-Z][A-Z .,'-]{4,}$/.test(t) && !["ACCOUNT STATEMENT"].includes(t))
+  );
+}
+const extraJa = {
+  Saldo: "残高",
+  Pribadi: "個人",
+  Perusahaan: "法人",
+  Tanggal: "日付",
+  Jenis: "種類",
+  Transaksi: "取引",
+  "Nilai Transaksi": "取引金額",
+  "Harga Per Unit(Rp)": "1口当たり価格（Rp）",
+  NAB: "純資産価額",
+  Unit: "口数",
+  Akad: "契約",
+  "Tanpa Biaya": "無料",
+  Biaya: "手数料",
+  "Informasi Untuk Anda": "お客様へのご案内",
+  "Program Pensiun Iuran Pasti - Syariah": "イスラム法準拠の確定拠出年金制度",
+  melalui: "を通じて",
+  "DPLK Simponi melalui": "DPLK Simponiを",
+  "Maksimalkan Investasi": "投資を最大限に活用",
+  "Kolektif/Perusahaan sebesar Rp1.000,- /bulan": "団体・法人：月額 Rp1.000,-",
+  "Perorangan sebesar Rp1.500,- /bulan": "個人：月額 Rp1.500,-",
+  "Kolektif/Perusahaan sebesar 0,0625 /bulan": "団体・法人：月額 0,0625",
+  "Perorangan sebesar 0,079 /bulan": "個人：月額 0,079",
+  "setiap 1 bulan sekali, setelah 6 bulan kepesertaan)":
+    "加入から6か月経過後、月1回変更可能）",
+};
+Object.assign(jaTerms, extraJa, {
+  "Kepada Yth,": "お客様へ",
+  "Kepada Yth.": "お客様へ",
+  Pos: "郵便",
+  "Usia Pensiun Normal": "通常退職年齢",
+  "Deposito Syariah": "イスラム法準拠の定期預金",
+  "Pasar Uang Syariah": "イスラム短期金融市場",
+  "Obligasi Syariah": "イスラム債券",
+  "Tanpa Biaya": "手数料無料",
+  "Hubungi Layanan 24 Jam BNI Call":
+    "24時間対応のBNI Callへお問い合わせください",
+});
 // Merge only adjacent long prose lines of similar geometry; do not merge table cells.
-export function mergeProse(regions,width){const sorted=[...regions].sort((a,b)=>a.y-b.y||a.x-b.x),out=[];for(const b of sorted){const a=out.at(-1);const last=a?.last||a;const eligible=r=>!r.ocr&&r.w>width*.55&&r.text.length>65&&!protectedText(r.text);const gap=last?b.y-(last.y+last.h):Infinity;if(a&&eligible(b)&&eligible(last)&&Math.abs(last.x-b.x)<last.h*.45&&Math.abs(last.h-b.h)<last.h*.2&&gap>=-last.h*.25&&gap<last.h*.65&&a.text.length+b.text.length<900){const right=Math.max(a.x+a.w,b.x+b.w),bottom=Math.max(a.y+a.h,b.y+b.h);out[out.length-1]={...a,w:right-a.x,h:bottom-a.y,text:a.text+' '+b.text,paragraph:true,originalHeight:a.originalHeight||a.h,last:b};}else out.push(b)}return out}
+export function mergeProse(regions, width) {
+  const sorted = [...regions].sort((a, b) => a.y - b.y || a.x - b.x),
+    out = [];
+  for (const b of sorted) {
+    const a = out.at(-1);
+    const last = a?.last || a;
+    const eligible = (r) =>
+      !r.ocr &&
+      !r.keep &&
+      !r.header &&
+      !/\d/.test(r.text) &&
+      !sensitive(r.text) &&
+      r.w > width * 0.32 &&
+      r.text.length > 40 &&
+      !protectedText(r.text);
+    const gap = last ? b.y - (last.y + last.h) : Infinity;
+    if (
+      a &&
+      eligible(b) &&
+      eligible(last) &&
+      !/[.!?。:]$/.test(last.text.trim()) &&
+      !/^\s*[-•\d]/.test(b.text) &&
+      Math.abs(last.x - b.x) < last.h * 0.45 &&
+      Math.abs(last.h - b.h) < last.h * 0.2 &&
+      gap >= -last.h * 0.25 &&
+      gap < last.h * 0.65 &&
+      a.text.length + b.text.length < 900
+    ) {
+      const right = Math.max(a.x + a.w, b.x + b.w),
+        bottom = Math.max(a.y + a.h, b.y + b.h);
+      out[out.length - 1] = {
+        ...a,
+        w: right - a.x,
+        h: bottom - a.y,
+        text: a.text + " " + b.text,
+        paragraph: true,
+        originalHeight: a.originalHeight || a.h,
+        last: b,
+      };
+    } else out.push(b);
+  }
+  return out;
+}
 
-async function safeTranslate(text,translate,source,target){const exact=source==='id'&&target==='ja'?jaTerms[text.trim()]:null;
-if(exact&&numberTokens(exact)===numberTokens(text))return exact;
-const pattern=/\d+(?:[.,:/-]\d+)*|(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI)\b/gi;
-const locked=[];const masked=text.replace(pattern,v=>{locked.push(v);return ' ZQLOCK'+String.fromCharCode(65+Math.floor((locked.length-1)/26),65+(locked.length-1)%26)+'QZ '});
-let result=await translate(masked);
-let valid=true;
-for(let i=0;i<locked.length;i++){const key='ZQLOCK'+String.fromCharCode(65+Math.floor(i/26),65+i%26)+'QZ';const re=new RegExp(key,'gi');if((result.match(re)||[]).length!==1){valid=false;break}result=result.replace(re,()=>locked[i]);}
-if(valid&&numberTokens(result)===numberTokens(text))return result.trim();
-const parts=text.split(new RegExp('('+pattern.source+')','gi'));result='';for(let i=0;i<parts.length;i++){const p=parts[i];if(i%2||! /\p{L}/u.test(p)){result+=p;continue}const leading=p.match(/^\s*/)[0],trailing=p.match(/\s*$/)[0];const t=source==='id'&&target==='ja'?jaTerms[p.trim()]:null;const translated=t||await translate(p.trim());if(numberTokens(translated)!==numberTokens(p))throw Error('Terjemahan segmen mengubah angka; segmen perlu ditinjau');result+=leading+translated+trailing}
-if(numberTokens(result)!==numberTokens(text))throw Error('Validasi angka gagal');return result.trim();}
-export async function translatePdf(buffer,translate,source,target,status,progress){const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs');const {PDFDocument}=await import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs';const input=await pdfjs.getDocument({data:new Uint8Array(buffer),isEvalSupported:false}).promise;const output=await PDFDocument.create();let ocr;let count=0;let skipped=0;let unchanged=0;const cache=new Map();try{for(let i=1;i<=input.numPages;i++){status('Menyiapkan halaman '+i+' / '+input.numPages);const page=await input.getPage(i),base=page.getViewport({scale:1}),scale=Math.min(3,3000/Math.max(base.width,base.height)),v=page.getViewport({scale});const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);const ctx=c.getContext('2d',{willReadFrequently:true});try{await page.render({canvasContext:ctx,viewport:v}).promise;const tc=await page.getTextContent();let regions=[];for(const item of tc.items){if(!item.str||!item.str.trim())continue;const m=pdfjs.Util.transform(v.transform,item.transform),h=Math.hypot(m[2],m[3]);if(Math.abs(m[1])>h*.15||Math.abs(m[2])>h*.15)continue;const b=bounds(m[4],m[5]-h,item.width*scale,h*1.15,c);if(b.w>1&&b.h>1)regions.push({...b,text:item.str,bold:/bold/i.test(tc.styles[item.fontName]?.fontFamily||item.fontName),center:false})}if(regions.map(r=>r.text).join('').trim().length<5){if(!ocr){status('Mengunduh model OCR lokal…');const {createWorker}=await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm');ocr=await createWorker(OCR[source]||'eng',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',logger:m=>status('OCR '+m.status+' '+Math.round((m.progress||0)*100)+'%')})}status('OCR halaman '+i);const data=(await ocr.recognize(c)).data;regions=(data.lines||[]).filter(l=>l.text.trim()&&l.confidence>=65).map(l=>({...bounds(l.bbox.x0,l.bbox.y0,l.bbox.x1-l.bbox.x0,l.bbox.y1-l.bbox.y0,c),text:l.text,ocr:true})).filter(b=>b.w>1&&b.h>1&&b.h<c.height*.10&&profile(ctx,b).uniform>.60)}regions=mergeProse(regions,c.width);const translated=[];for(const [j,b] of regions.entries()){if(!/\p{L}/u.test(b.text)||protectedText(b.text))continue;const p=profile(ctx,b);b.ink=p.ink;b.bg=p.bg;b.clean=cleanBox(ctx,b,regions,c);b.center=!b.paragraph&&b.w<c.width*.65&&Math.abs(b.x+b.w/2-c.width/2)<c.width*.045;b.fontSize=b.ocr?b.h*.95:(b.originalHeight||b.h)/1.15*.92;if(b.ocr&&p.uniform<.60)continue;status('Halaman '+i+'/'+input.numPages+' — teks '+(j+1)+'/'+regions.length);if(!cache.has(b.text)){let s;try{s=await safeTranslate(b.text,translate,source,target)}catch(e){s=b.text;skipped++}cache.set(b.text,s)}const text=cache.get(b.text);if(text&&text.trim()!==b.text.trim())translated.push([b,text]);else unchanged++;}for(const [b,text] of translated){paint(ctx,b,text,target);count++}const png=await new Promise((resolve,reject)=>c.toBlob(b=>b?resolve(b):reject(Error('Gagal render PDF')),'image/png'));const image=await output.embedPng(await png.arrayBuffer());const out=output.addPage([base.width,base.height]);out.drawImage(image,{x:0,y:0,width:base.width,height:base.height});progress(i,input.numPages)}finally{c.width=c.height=0;page.cleanup()}}if(!count)throw Error('Tidak ada teks yang berhasil diganti. Periksa bahasa asal atau kualitas PDF.');return {bytes:await output.save(),translated:count,skipped,unchanged}}finally{try{await ocr?.terminate()}finally{await input.destroy()}}}
+Object.assign(jaTerms, {
+  "Tanggal Transaksi": "取引日",
+  "Jenis Transaksi": "取引種別",
+  Deposito: "定期預金",
+  Obligasi: "債券",
+  "Pasar Uang": "短期金融市場",
+  "Melalui Menu Transfer": "振込メニューから",
+  "Melalui Teller": "銀行窓口で",
+  "Virtual Account": "バーチャル口座",
+  "Saldo (Rp)": "残高（Rp）",
+  Reksadana: "投資信託",
+  Saham: "株式",
+  "Harga Per Unit": "口当たり価格",
+  "Nomor Rekening": "口座番号",
+  "Tanggal Valuta": "起算日",
+  "Tanggal NAB": "基準価額算定日",
+});
+Object.assign(jaTerms, {
+  "Jumlah Unit (Unit)": "保有口数（口）",
+  "(Unit)": "（口）",
+  Periode: "期間",
+  Catatan: "注記",
+  "Nama Bank": "銀行名",
+  "Jenis Channel Setoran": "入金方法",
+  "Cara Melakukan Setoran / Top Up Iuran": "掛金の入金・追加拠出方法",
+  "ATM, Mobile Banking & Internet Banking":
+    "ATM・モバイルバンキング・ネットバンキング",
+  "Kantor Cabang": "支店",
+  "Melalui Telle": "銀行窓口で",
+  Autodebet: "自動引落し",
+  "Virtual Account *)": "バーチャル口座 ※",
+  "Melalui Mobile & Internet Banking": "モバイル・ネットバンキングで",
+  "Biaya sesuai dengan": "手数料は",
+  "ketentuan yang berlaku": "各銀行の規定に",
+  "pada Bank": "従います",
+  "Biaya - biaya": "手数料一覧",
+  "Biaya Pembukaan Rekening": "口座開設手数料",
+  "Biaya Administrasi": "管理手数料",
+  "Biaya Pengalihan ke DPLK Lain": "他のDPLKへの移管手数料",
+  "Biaya Administrasi, Pengelolaan Dana &": "管理・資産運用・",
+  "Perubahan Paket Investasi": "運用プラン変更手数料",
+  "Biaya Perubahan Paket Investasi (Dapat dilakukan perubahan":
+    "運用プラン変更手数料（変更できるのは",
+  "Komposisi Paket Investasi": "運用プランの資産構成",
+  "Penjelasan Paket Investasi": "運用プランの説明",
+  syariah: "シャリア",
+  "Untuk Informasi": "お問い合わせ",
+  Telepon: "電話",
+  Fax: "FAX",
+  Email: "メール",
+  Website: "ウェブ",
+});
+const phraseKey = (s) => s.trim().replace(/\s+/g, " ");
+// Compare Indonesian dates in their Japanese order only for valid full dates.
+function glossaryNumbers(text) {
+  return numeric(
+    text.replace(
+      /\b\d{1,2} [a-z]+ \d{4}\b/gi,
+      (date) => japanese(date) ?? date,
+    ),
+  );
+}
+export function readGlossary(tsv) {
+  const terms = new Map();
+  for (const [i, line] of tsv.split(/\r?\n/).entries()) {
+    if (!line.trim()) continue;
+    const fields = line.split("\t").map(phraseKey);
+    if (
+      fields.length !== 2 ||
+      !fields[0] ||
+      !fields[1] ||
+      glossaryNumbers(fields[0]) !== glossaryNumbers(fields[1])
+    )
+      throw Error("Periksa dua kolom dan angka kamus pada baris " + (i + 1));
+    terms.set(fields[0], fields[1]);
+  }
+  return terms;
+}
+
+const normalize = (s) =>
+  s
+    .normalize("NFKC")
+    .trim()
+    .replace(/[.:,]+$/, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\s*\(\s*/g, "(")
+    .replace(/\s*\)/g, ")")
+    .toLowerCase();
+const glossary = new Map(
+  Object.entries(jaTerms).map(([k, v]) => [normalize(k), v]),
+);
+const months =
+  "januari februari maret april mei juni juli agustus september oktober november desember".split(
+    " ",
+  );
+const numeric = (s) =>
+  JSON.stringify(s.match(/[+−-]?\d+(?:[.,:/-]\d+)*%?/g) || []);
+export function japanese(text, age = false) {
+  const key = normalize(text),
+    term = glossary.get(key);
+  // Only this reviewed unit label may introduce a numeral.
+  if (term && (numeric(text) === numeric(term) || key === "harga per unit(rp)"))
+    return term + (/:\s*$/.test(text) ? "：" : "");
+  const page = key.match(/^halaman (\d+)$/);
+  if (page) return page[1] + "ページ";
+  if (/^([y\d <>=:%.,]+)tahun([\s=:0-9%.,]+)$/.test(key))
+    return text.trim().replace(/\s*tahun/i, "年");
+  const allocation = text.trim().match(/^([^()]+)\s*\(\s*(\d+%[^()]+)\)$/);
+  if (allocation) {
+    const list = japanese(allocation[2]);
+    if (list) return allocation[1].trim() + "（" + list + "）";
+  }
+  let m = key.match(/^:?[ ]*(\d+) digit nomor rekening$/);
+  if (m) return m[1] + "桁の口座番号";
+  m = key.match(
+    /^:?\s*(?:(usia|umur|masa kerja|jangka waktu)\s*:?\s*)?(\d+) tahun$/,
+  );
+  if (m && (m[1] || age)) {
+    const prefix = {
+      usia: "年齢：",
+      umur: "年齢：",
+      "masa kerja": "勤続期間：",
+      "jangka waktu": "期間：",
+    };
+    return (
+      (prefix[m[1]] || (key.startsWith(":") ? "：" : "")) +
+      m[2] +
+      (m[1] && !["usia", "umur"].includes(m[1]) ? "年" : "歳")
+    );
+  }
+  m = key.match(/^:?\s*(\d{1,2}) ([a-z]+) (\d{4})$/);
+  if (m) {
+    const month = months.indexOf(m[2]) + 1,
+      d = new Date(Date.UTC(+m[3], month - 1, +m[1]));
+    if (month && d.getUTCMonth() === month - 1)
+      return m[3] + "年" + month + "月" + m[1] + "日";
+  }
+  // Translate complete allocation lists only. Preserve quantities and separators.
+  if (
+    /^(?:\d+(?:[.,]\d+)?%\s*)?(?:deposito|pasar uang|obligasi|saham|reksadana)\b/.test(
+      key,
+    )
+  ) {
+    const pieces = key.split(
+      /(\d+(?:[.,]\d+)?%|,|&|\bdan\/atau\b|\bdan\b|\batau\b)/,
+    );
+    const translated = pieces.map(
+      (p) =>
+        glossary.get(p.trim()) ??
+        {
+          "dan/atau": "および／または",
+          dan: "および",
+          atau: "または",
+          ",": "、",
+        }[p.trim()] ??
+        (/^([\d.,]+%|&)?$/.test(p.trim()) ? p.trim() : null),
+    );
+    if (
+      !translated.includes(null) &&
+      numeric(translated.join("")) === numeric(text)
+    )
+      return translated.join("");
+  }
+}
+const identity =
+  /^\s*:?\s*(?:jl\.?|jalan|gg\.?|gang|kec\.?|kel\.?|kab\.?|rt|rw|provinsi|alamat|nama(?: nasabah| peserta| lengkap)?(?!\s+bank\b)|pt\.?|cv\.?|kode pos|nomor referensi|no\.? ref)(?:\s|:|$)/i;
+function sensitive(text) {
+  return (
+    identity.test(text) ||
+    (/^(?:[A-Z][a-z]+\s+){1,4}[A-Z][a-z]+$/.test(text.trim()) &&
+      /^(?:Bapak|Ibu|Sdr)\b/.test(text.trim())) ||
+    /^(?=.*\d)[A-Z\d./_-]+$/.test(text.trim())
+  );
+}
+export async function safeTranslate(
+  text,
+  translate,
+  source,
+  target,
+  age = false,
+) {
+  const ja = source === "id" && target === "ja";
+  const exact = ja && japanese(text, age);
+  if (exact) return exact;
+  if (!translate) return text;
+  if (protectedText(text) || sensitive(text)) return text;
+  const locked = [];
+  const masked = text.replace(
+    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|(?:Rp\.?\s*)?[+−-]?\d+(?:[.,:/-]\d+)*%?/gi,
+    (v) => {
+      const key =
+        "ZQLOCK" +
+        String.fromCharCode(
+          65 + Math.floor(locked.length / 26),
+          65 + (locked.length % 26),
+        ) +
+        "QZ";
+      locked.push({ key, v });
+      return " " + key + " ";
+    },
+  );
+  if (!masked.replace(/ZQLOCK[A-Z]{2}QZ/g, "").match(/\p{L}/u)) return text;
+  let result = (await translate(masked)).trim();
+  if (result === masked.trim()) return text;
+  const keys = result.match(/ZQLOCK[A-Z]{2}QZ/gi) || [];
+  if (keys.join().toUpperCase() !== locked.map((x) => x.key).join())
+    throw Error("Urutan data berubah");
+  for (const { key, v } of locked)
+    result = result.replace(new RegExp(key, "i"), () => v);
+  if (!result || numeric(result) !== numeric(text) || /ZQLOCK/i.test(result))
+    throw Error("Data berubah");
+  if (ja && !/[ぁ-んァ-ヶ一-龯]/u.test(result)) return text;
+  return result;
+}
+const center = (b) => b.x + b.w / 2;
+export function structure(regions, ja) {
+  const used = new Set(),
+    out = [];
+  for (const a of [...regions].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    if (used.has(a)) continue;
+    if (
+      !(ja && japanese(a.text)) &&
+      regions.some(
+        (b) =>
+          /^(?:kepada yth|yth|alamat|nama nasabah|nama peserta)[.,: ]*$/i.test(
+            b.text.trim(),
+          ) &&
+          Math.abs(b.x - a.x) < a.h &&
+          a.y > b.y &&
+          a.y - b.y < 4.5 * b.h,
+      )
+    )
+      a.keep = true;
+    const row = regions
+      .filter((b) => b.x + b.w <= a.x + 2 && Math.abs(b.y - a.y) < a.h * 0.55)
+      .sort((u, v) => v.x - u.x);
+    const label = row.find((b) => /\p{L}/u.test(b.text));
+    if (
+      label &&
+      /^(?:nama(?!\s+bank\b)|alamat|no\.? ref|kode referensi)\b/i.test(
+        label.text.trim(),
+      )
+    )
+      a.keep = true;
+    if (label && /\b(usia|umur)\b/i.test(label.text)) a.age = true;
+    if (ja && /^(tanggal|jenis|harga|nilai)$/i.test(a.text.trim())) {
+      const b = regions
+        .filter(
+          (b) =>
+            !used.has(b) &&
+            b.y > a.y + a.h * 0.65 &&
+            b.y < a.y + a.h * 2.5 &&
+            (Math.abs(center(a) - center(b)) < a.h * 0.75 ||
+              Math.abs(a.x - b.x) < a.h * 0.2) &&
+            Math.abs(a.h - b.h) < a.h * 0.3,
+        )
+        .sort((u, v) => u.y - v.y)[0];
+      if (b && glossary.has(normalize(a.text + " " + b.text))) {
+        // Keep the gap untouched so that rules and shading survive.
+        used.add(b);
+        out.push({
+          ...a,
+          text: a.text + " " + b.text,
+          second: b,
+          header: true,
+        });
+        continue;
+      }
+    }
+    out.push(a);
+  }
+  return out;
+}
+export async function translatePdf(
+  buffer,
+  translate,
+  source,
+  target,
+  status,
+  progress,
+  mixedOCR = false,
+  custom = new Map(),
+) {
+  const pdfjs =
+    await import("https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs");
+  const { PDFDocument } =
+    await import("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm");
+  pdfjs.GlobalWorkerOptions.workerSrc =
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs";
+  const input = await pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    isEvalSupported: false,
+  }).promise;
+  const output = await PDFDocument.create();
+  let ocr;
+  let count = 0;
+  const reviewPages = new Set();
+  let skipped = 0;
+  let unchanged = 0;
+  const cache = new Map();
+  try {
+    for (let i = 1; i <= input.numPages; i++) {
+      status("Menyiapkan halaman " + i + " / " + input.numPages);
+      const page = await input.getPage(i),
+        base = page.getViewport({ scale: 1 }),
+        scale = Math.min(3, 3000 / Math.max(base.width, base.height)),
+        v = page.getViewport({ scale });
+      const c = document.createElement("canvas");
+      c.width = Math.ceil(v.width);
+      c.height = Math.ceil(v.height);
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      try {
+        await page.render({ canvasContext: ctx, viewport: v }).promise;
+        const tc = await page.getTextContent();
+        let regions = [];
+        for (const item of tc.items) {
+          if (!item.str || !item.str.trim()) continue;
+          const m = pdfjs.Util.transform(v.transform, item.transform),
+            h = Math.hypot(m[2], m[3]);
+          if (Math.abs(m[1]) > h * 0.15 || Math.abs(m[2]) > h * 0.15) continue;
+          const b = bounds(m[4], m[5] - h, item.width * scale, h * 1.15, c);
+          if (b.w > 1 && b.h > 1)
+            regions.push({
+              ...b,
+              text: item.str,
+              bold: /bold/i.test(
+                tc.styles[item.fontName]?.fontFamily || item.fontName,
+              ),
+              center: false,
+            });
+        }
+        const scan =
+          regions
+            .map((r) => r.text)
+            .join("")
+            .trim().length < 5;
+        if (scan || mixedOCR) {
+          if (!ocr) {
+            status("Mengunduh model OCR lokal…");
+            const { createWorker } =
+              await import("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm");
+            ocr = await createWorker(OCR[source] || "eng", 1, {
+              workerPath:
+                "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+              corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+              logger: (m) =>
+                status(
+                  "OCR " +
+                    m.status +
+                    " " +
+                    Math.round((m.progress || 0) * 100) +
+                    "%",
+                ),
+            });
+          }
+          status("OCR halaman " + i);
+          let image = c;
+          if (!scan) {
+            image = document.createElement("canvas");
+            image.width = c.width;
+            image.height = c.height;
+            const mask = image.getContext("2d");
+            mask.drawImage(c, 0, 0);
+            mask.fillStyle = "white";
+            for (const b of regions)
+              mask.fillRect(b.x - 3, b.y - 3, b.w + 6, b.h + 6);
+          }
+          const data = (await ocr.recognize(image)).data;
+          const scanned = (data.lines || [])
+            .filter((l) => l.text.trim() && l.confidence >= 65)
+            .map((l) => ({
+              ...bounds(
+                l.bbox.x0,
+                l.bbox.y0,
+                l.bbox.x1 - l.bbox.x0,
+                l.bbox.y1 - l.bbox.y0,
+                c,
+              ),
+              text: l.text,
+              ocr: true,
+            }))
+            .filter(
+              (b) =>
+                b.w > 1 &&
+                b.h > 1 &&
+                b.h < c.height * 0.1 &&
+                profile(ctx, b).uniform > 0.6,
+            );
+          if (scan) regions = scanned;
+          else
+            regions.push(
+              ...scanned.filter(
+                (b) =>
+                  !regions.some(
+                    (r) =>
+                      r.x < b.x + b.w &&
+                      r.x + r.w > b.x &&
+                      r.y < b.y + b.h &&
+                      r.y + r.h > b.y,
+                  ),
+              ),
+            );
+        }
+        const ja = source === "id" && target === "ja";
+        const original = regions;
+        regions = mergeProse(structure(regions, ja), c.width);
+        const translated = [];
+        for (let [j, b] of regions.entries()) {
+          if (
+            !/\p{L}/u.test(b.text) ||
+            b.keep ||
+            ((protectedText(b.text) || sensitive(b.text)) &&
+              !(ja && japanese(b.text, b.age)))
+          )
+            continue;
+          if (
+            b.second &&
+            b.second.w > b.w &&
+            !/^(harga|tanggal nab)/i.test(b.text)
+          ) {
+            const first = b;
+            b = { ...b.second, second: first, header: true, text: first.text };
+          }
+          const p = profile(ctx, b);
+          b.ink = p.ink;
+          b.bg = p.bg;
+          b.clean = cleanBox(ctx, b, original, c);
+          if (b.second) {
+            const q = b.second;
+            const qp = profile(ctx, q);
+            b.second = {
+              ...q,
+              clean: cleanBox(ctx, q, original, c),
+              ink: qp.ink,
+              bg: qp.bg,
+              center: true,
+              fontSize: (q.h / 1.15) * 0.92,
+            };
+          }
+          b.center =
+            b.header ||
+            (!b.paragraph &&
+              b.w < c.width * 0.65 &&
+              Math.abs(b.x + b.w / 2 - c.width / 2) < c.width * 0.045);
+          b.fontSize = b.ocr
+            ? b.h * 0.95
+            : ((b.originalHeight || b.h) / 1.15) * 0.92;
+          if (b.ocr && p.uniform < 0.6) continue;
+          status(
+            "Halaman " +
+              i +
+              "/" +
+              input.numPages +
+              " — teks " +
+              (j + 1) +
+              "/" +
+              regions.length,
+          );
+          const key = JSON.stringify([b.text, !!b.age]);
+          if (!cache.has(key)) {
+            let s;
+            try {
+              s =
+                custom.get(phraseKey(b.text)) ??
+                (await safeTranslate(b.text, translate, source, target, b.age));
+            } catch (e) {
+              s = null;
+            }
+            cache.set(key, s);
+          }
+          const text = cache.get(key);
+          if (text === null) {
+            skipped++;
+            reviewPages.add(i);
+          }
+          if (text && text.trim() !== b.text.trim()) translated.push([b, text]);
+          else {
+            unchanged++;
+            reviewPages.add(i);
+          }
+        }
+        // Never paint over a separate numeric cell or a protected identity.
+        const guards = original.filter(
+          (r) =>
+            r.keep ||
+            sensitive(r.text) ||
+            (!/\p{L}/u.test(r.text) && /\d/.test(r.text)),
+        );
+        const overlaps = (a, b) =>
+          a.x < b.x + b.w &&
+          b.x < a.x + a.w &&
+          a.y < b.y + b.h &&
+          b.y < a.y + a.h;
+        for (const [b, text] of translated) {
+          if (
+            guards.some(
+              (r) =>
+                overlaps(b.clean, r) ||
+                (b.second && overlaps(b.second.clean, r)),
+            )
+          ) {
+            skipped++;
+            reviewPages.add(i);
+            unchanged++;
+            continue;
+          }
+          // Fit both lines before erasing either source string.
+          const split =
+            b.second &&
+            (text === "基準価額算定日"
+              ? ["基準価額", "算定日"]
+              : text === "1口当たり価格（Rp）"
+                ? ["1口当たり", "価格（Rp）"]
+                : null);
+          if (
+            split &&
+            paint(ctx, b, split[0], target, true) &&
+            paint(ctx, b.second, split[1], target, true)
+          ) {
+            paint(ctx, b, split[0], target);
+            paint(ctx, b.second, split[1], target);
+            count++;
+          } else if (paint(ctx, b, text, target)) {
+            if (b.second) {
+              const q = b.second;
+              clearText(ctx, q.clean, q.bg);
+            }
+            count++;
+          } else {
+            skipped++;
+            reviewPages.add(i);
+            unchanged++;
+          }
+        }
+        const png = await new Promise((resolve, reject) =>
+          c.toBlob(
+            (b) => (b ? resolve(b) : reject(Error("Gagal render PDF"))),
+            "image/png",
+          ),
+        );
+        const image = await output.embedPng(await png.arrayBuffer());
+        const out = output.addPage([base.width, base.height]);
+        out.drawImage(image, {
+          x: 0,
+          y: 0,
+          width: base.width,
+          height: base.height,
+        });
+        progress(i, input.numPages);
+      } finally {
+        c.width = c.height = 0;
+        page.cleanup();
+      }
+    }
+    if (!count)
+      throw Error(
+        "Tidak ada teks yang berhasil diganti. Periksa bahasa asal atau kualitas PDF.",
+      );
+    return {
+      pages: input.numPages,
+      reviewPages: [...reviewPages],
+      bytes: await output.save(),
+      translated: count,
+      skipped,
+      unchanged,
+    };
+  } finally {
+    try {
+      await ocr?.terminate();
+    } finally {
+      await input.destroy();
+    }
+  }
+}

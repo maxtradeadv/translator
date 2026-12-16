@@ -23,6 +23,7 @@ jobs:
           node --check public/local.mjs
           node --check public/pdf-overlay.mjs
           node --check public/sw.js
+          node --test
       - name: Deploy Worker
         uses: cloudflare/wrangler-action@v3
         with:
