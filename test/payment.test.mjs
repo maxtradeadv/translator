@@ -46,6 +46,7 @@ test("Snap checkout, private status, signed webhook, duplicate and retry", async
   let settled = false;
   t.mock.method(globalThis, "fetch", async (url, opt) => {
     if (url.endsWith("/transactions")) {
+      assert.deepEqual(JSON.parse(opt.body).enabled_payments, ["gopay", "other_qris"]);
       assert.equal(
         JSON.parse(opt.body).transaction_details.gross_amount,
         12325,

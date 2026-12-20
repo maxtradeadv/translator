@@ -131,7 +131,7 @@ export async function processOrder(action, body, env) {
             quantity: 1,
           },
         ],
-        enabled_payments: ["gopay"],
+        enabled_payments: ["gopay", "other_qris"],
         callbacks: { finish: "https://translator.maxsave.workers.dev/" },
         expiry: { unit: "hours", duration: 1 },
       }),
