@@ -35,15 +35,10 @@ $("form").addEventListener("submit", async (e) => {
   $("progress").value = 0;
   let engine;
   try {
-    status("Menyiapkan model AI lokal…");
+    status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=13");
-    const dictionary = $("engine").value === "dictionary";
-    if (dictionary && (source !== "id" || target !== "ja" || ext !== "pdf"))
-      throw Error("Kamus hanya untuk PDF Indonesia → Jepang.");
-    engine = dictionary
-      ? { translate: null }
-      : await createTranslator(source, target, $("engine").value, status);
+      await import("/local.mjs?v=13.1");
+    engine = await createTranslator(source, target, status);
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
       let changed = false;
@@ -74,8 +69,7 @@ $("form").addEventListener("submit", async (e) => {
       );
       status("Terjemahan selesai. Periksa tagihan di bawah.");
     } else {
-      const { translatePdf, readGlossary } =
-        await import("/pdf-overlay.mjs?v=13");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=13");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
@@ -84,7 +78,6 @@ $("form").addEventListener("submit", async (e) => {
         status,
         progress,
         $("ocr").checked,
-        readGlossary((await $("terms").files[0]?.text()) ?? ""),
       );
       const bytes = out instanceof Uint8Array ? out : out?.bytes;
       if (
@@ -105,8 +98,7 @@ $("form").addEventListener("submit", async (e) => {
         base + ".pdf",
         "application/pdf",
         out.pages,
-        (dictionary ? "Terjemahan parsial dengan kamus. " : "") +
-          "PDF siap. " +
+        "PDF siap. " +
           (out.translated ?? "—") +
           " area diterjemahkan, " +
           (out.unchanged ?? "—") +
