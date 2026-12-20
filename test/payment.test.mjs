@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import worker, { Order } from "../worker.mjs";
+import worker from "../worker.mjs";
 import { price, paymentState } from "../payments.mjs";
 test("discount only complete groups", () => {
   assert.deepEqual(
@@ -38,25 +38,10 @@ test("only accept settlement for correct order, amount and currency", () => {
     assert.notEqual(paymentState({ ...paid, ...diff }, order), "paid");
 });
 test("Snap checkout, private status, signed webhook, duplicate and retry", async (t) => {
-  const store = new Map();
   const env = {
     MIDTRANS_ENV: "sandbox",
     MIDTRANS_SIGNATURE_SECRET_KEY: "test",
     MIDTRANS_SERVER_KEY: "test",
-  };
-  const obj = new Order(
-    {
-      storage: {
-        setAlarm: async () => {},
-        get: (k) => store.get(k),
-        put: (k, v) => store.set(k, v),
-      },
-    },
-    env,
-  );
-  env.ORDERS = {
-    idFromName: (x) => x,
-    get: () => ({ fetch: (url, opt) => obj.fetch(new Request(url, opt)) }),
   };
   let settled = false;
   t.mock.method(globalThis, "fetch", async (url, opt) => {
@@ -83,27 +68,33 @@ test("Snap checkout, private status, signed webhook, duplicate and retry", async
       }),
       env,
     );
+  const response = await (await send("orders", { ...order, total: 1 })).json();
+  assert.equal(response.total, 12325);
+  const record = { id: response.id, ticket: response.ticket };
+  paid.order_id = response.id;
   assert.equal(
-    (await (await send("orders", { ...order, total: 1 })).json()).total,
-    12325,
+    (await send("status", { ...record, ticket: record.ticket.slice(3) }))
+      .status,
+    400,
   );
+  assert.equal((await send("status", { ...record, id: order.id })).status, 400);
   assert.equal(
     (await send("status", { ...order, secret: order.key })).status,
     400,
   );
-  assert.equal((await (await send("status", order)).json()).key, undefined);
+  assert.equal((await (await send("status", record)).json()).key, undefined);
   const notify = "midtrans/notify";
   assert.equal((await send(notify, paid)).status, 403);
   const signature_key = createHash("sha512")
-    .update(order.id + "20012325.00test")
+    .update(record.id + "20012325.00test")
     .digest("hex");
   const note = { ...paid, signature_key };
   await send(notify, note);
-  assert.equal((await (await send("status", order)).json()).key, undefined);
+  assert.equal((await (await send("status", record)).json()).key, undefined);
   settled = true;
   for (let i = 0; i < 2; i++)
     assert.deepEqual(await (await send(notify, note)).json(), {
       received: true,
     });
-  assert.equal((await (await send("status", order)).json()).key, order.key);
+  assert.equal((await (await send("status", record)).json()).key, order.key);
 });

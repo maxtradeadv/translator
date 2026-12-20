@@ -58,120 +58,126 @@ export function paymentState(data, order) {
     return "paid";
   return "pending";
 }
-export class Order {
-  constructor(ctx, env) {
-    this.ctx = ctx;
-    this.env = env;
-  }
-  async alarm() {
-    await this.ctx.storage.deleteAll();
-  }
-  async fetch(req) {
-    const { action, body } = await req.json();
-    const store = this.ctx.storage;
-    const live = this.env.MIDTRANS_ENV === "production";
-    const snap = live
-      ? "https://app.midtrans.com"
-      : "https://app.sandbox.midtrans.com";
-    const api = live
-      ? "https://api.midtrans.com"
-      : "https://api.sandbox.midtrans.com";
-    const headers = {
-      Authorization: "Basic " + btoa(this.env.MIDTRANS_SERVER_KEY + ":"),
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    };
-    let order = await store.get("order");
-    if (action === "create" && !order) {
-      const { id, count, secret, key } = body;
-      if (
-        !tokenPattern.test(secret) ||
-        !tokenPattern.test(key) ||
-        secret === key
-      )
-        return invalid();
-      const amount = price(count);
-      order = { id, count, secret, key, state: "pending", created: Date.now() };
-      await store.setAlarm(order.created + 30 * 86400000);
-      await store.put("order", order);
-      const response = await fetch(snap + "/snap/v1/transactions", {
-        method: "POST",
-        headers: {
-          ...headers,
-          "X-Override-Notification":
-            "https://translator.maxsave.workers.dev/api/midtrans/notify",
-        },
-        body: JSON.stringify({
-          transaction_details: { order_id: id, gross_amount: amount },
-          item_details: [
-            {
-              id: "translate",
-              name: "MAXSAVE Translator - " + count + " lembar",
-              price: amount,
-              quantity: 1,
-            },
-          ],
-          enabled_payments: ["gopay", "qris"],
-          callbacks: { finish: "https://translator.maxsave.workers.dev/" },
-          expiry: { unit: "hours", duration: 1 },
-        }),
-        signal: AbortSignal.timeout(18000),
-      });
-      const result = await response.json();
-      if (
-        !response.ok ||
-        !result.redirect_url ||
-        new URL(result.redirect_url).origin !== snap
-      ) {
-        console.error("Snap checkout unavailable", response.status);
-        await store.deleteAll();
-        return json(
+
+// Only an authenticated ticket can trigger a status lookup. No file contents are sent.
+async function wrappingKey(env) {
+  const enc = new TextEncoder();
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    enc.encode(
+      "translator:v13:" +
+        env.MIDTRANS_ENV +
+        ":" +
+        env.MIDTRANS_SIGNATURE_SECRET_KEY,
+    ),
+  );
+  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+async function seal(order, env) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    await wrappingKey(env),
+    new TextEncoder().encode(JSON.stringify(order)),
+  );
+  return btoa(String.fromCharCode(...iv, ...new Uint8Array(cipher)));
+}
+async function open(ticket, env) {
+  const data = Uint8Array.from(atob(ticket), (c) => c.charCodeAt(0));
+  const bytes = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: data.slice(0, 12) },
+    await wrappingKey(env),
+    data.slice(12),
+  );
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+export async function processOrder(action, body, env) {
+  if (action === "notify") return json({ received: true });
+  const live = env.MIDTRANS_ENV === "production";
+  const snap = live
+    ? "https://app.midtrans.com"
+    : "https://app.sandbox.midtrans.com";
+  const api = live
+    ? "https://api.midtrans.com"
+    : "https://api.sandbox.midtrans.com";
+  const headers = {
+    Authorization: "Basic " + btoa(env.MIDTRANS_SERVER_KEY + ":"),
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+
+  if (action === "create") {
+    const { count, key } = body;
+    const id = "TR-" + crypto.randomUUID().replaceAll("-", "");
+    const amount = price(count);
+    const ticket = await seal({ id, count, key, created: Date.now() }, env);
+    const response = await fetch(snap + "/snap/v1/transactions", {
+      method: "POST",
+      headers: {
+        ...headers,
+        "X-Override-Notification":
+          "https://translator.maxsave.workers.dev/api/midtrans/notify",
+      },
+      body: JSON.stringify({
+        transaction_details: { order_id: id, gross_amount: amount },
+        item_details: [
           {
-            error:
-              "Midtrans belum dapat membuka pembayaran. Belum ada tagihan yang perlu dibayar.",
+            id: "translate",
+            name: "MAXSAVE Translator - " + count + " lembar",
+            price: amount,
+            quantity: 1,
           },
-          502,
-        );
-      }
-      order.url = result.redirect_url;
-      await store.put("order", order);
-    }
-    if (!order)
-      return json(
-        { error: "Pesanan tidak ditemukan atau sudah kedaluwarsa." },
-        404,
-      );
-    if (action !== "notify" && order.secret !== body.secret) return invalid();
-    if (action === "create") {
-      if (order.count !== body.count || order.key !== body.key || !order.url)
-        return invalid();
-      return json({ url: order.url, total: price(order.count) });
-    }
-    if (
-      action === "notify" ||
-      (order.state === "pending" && Date.now() - (order.checked || 0) > 4000)
-    ) {
-      const response = await fetch(api + "/v2/" + order.id + "/status", {
-        headers,
-        signal: AbortSignal.timeout(10000),
-      });
-      const data = await response.json();
-      const waiting = String(data.status_code) === "404";
-      if (!waiting && !response.ok)
-        return json({ error: "Status Midtrans belum tersedia." }, 502);
-      const state = waiting ? "pending" : paymentState(data, order);
-      if (state === "unknown") return invalid();
-      order = await store.get("order");
-      if (state === "failed" || (state === "paid" && order.state !== "failed"))
-        order.state = state;
-      order.checked = Date.now();
-      await store.put("order", order);
-    }
-    if (action === "notify") return json({ received: true });
-    return json({
-      state: order.state,
-      total: price(order.count),
-      key: order.state === "paid" ? order.key : undefined,
+        ],
+        enabled_payments: ["gopay", "qris"],
+        callbacks: { finish: "https://translator.maxsave.workers.dev/" },
+        expiry: { unit: "hours", duration: 1 },
+      }),
+      signal: AbortSignal.timeout(18000),
     });
+    const result = await response.json();
+    if (
+      !response.ok ||
+      !result.redirect_url ||
+      new URL(result.redirect_url).origin !== snap
+    ) {
+      console.error("Snap checkout unavailable", response.status);
+
+      return json(
+        {
+          error:
+            "Midtrans belum dapat membuka pembayaran. Belum ada tagihan yang perlu dibayar.",
+        },
+        502,
+      );
+    }
+
+    return json({ id, ticket, url: result.redirect_url, total: amount });
   }
+  let order;
+  try {
+    order = await open(body.ticket, env);
+  } catch {
+    return invalid();
+  }
+  if (order.id !== body.id || Date.now() - order.created > 30 * 86400000)
+    return invalid();
+  const response = await fetch(api + "/v2/" + order.id + "/status", {
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = await response.json();
+  const waiting = String(data.status_code) === "404";
+  if (!waiting && !response.ok)
+    return json({ error: "Status Midtrans belum tersedia." }, 502);
+  const state = waiting ? "pending" : paymentState(data, order);
+  if (state === "unknown") return invalid();
+
+  return json({
+    state,
+    total: price(order.count),
+    key: state === "paid" ? order.key : undefined,
+  });
 }

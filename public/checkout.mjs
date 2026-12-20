@@ -69,7 +69,7 @@ function show(item) {
   let timer,
     checking = false,
     blobUrl;
-  const identity = () => ({ id: item.id, secret: item.secret });
+  const identity = () => ({ id: item.id, ticket: item.ticket });
   const stop = () => {
     clearInterval(timer);
     document.removeEventListener("visibilitychange", check);
@@ -151,13 +151,12 @@ function show(item) {
         await aes(key, "encrypt"),
         item.bytes,
       );
-      const id = "TR-" + crypto.randomUUID().replaceAll("-", ""),
-        secret = hex(random());
-      const order = await post("orders", { id, secret, count, key: hex(key) });
+      const order = await post("orders", { count, key: hex(key) });
+      const { id, ticket } = order;
       if (order.total !== total) throw Error("Nominal tagihan tidak cocok.");
       const record = {
         id,
-        secret,
+        ticket,
         count,
         name,
         type,
