@@ -5,3 +5,19 @@ compatibility_date = "2025-04-01"
 directory = "./public"
 binding = "ASSETS"
 run_worker_first = true
+
+[vars]
+MIDTRANS_ENV = "production"
+
+[[durable_objects.bindings]]
+name = "ORDERS"
+class_name = "Order"
+
+[[migrations]]
+tag = "orders-v1"
+new_sqlite_classes = ["Order"]
+
+[[ratelimits]]
+name = "CHECKOUT_LIMIT"
+namespace_id = "1301"
+simple = { limit = 10, period = 60 }

@@ -6,35 +6,12 @@ const progress = (n, total) => {
   $("progress").value = n;
   status("Menerjemahkan " + n + " / " + total);
 };
-let activeUrl;
-function download(bytes, name, type) {
-  if (!(bytes instanceof Uint8Array) && !(bytes instanceof ArrayBuffer))
-    throw Error(
-      "Data hasil tidak valid; file tidak diunduh. Muat ulang aplikasi.",
-    );
-  const blob = new Blob([bytes], { type });
-  if (!blob.size) throw Error("File hasil kosong.");
-  if (activeUrl) URL.revokeObjectURL(activeUrl);
-  activeUrl = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = activeUrl;
-  a.download = name;
-  a.textContent =
-    "Unduh ulang " + name + " (" + Math.ceil(blob.size / 1024) + " KB)";
-  a.style.display = "block";
-  a.style.marginTop = "12px";
-  $("result").append(a);
-  if (type === "application/pdf") {
-    const view = document.createElement("a");
-    view.href = activeUrl;
-    view.target = "_blank";
-    view.rel = "noopener";
-    view.textContent = "Buka PDF hasil";
-    view.style.display = "block";
-    $("result").append(view);
-  }
-  a.click();
-}
+const checkout = import("/checkout.mjs?v=13");
+checkout
+  .then((m) => m.restore())
+  .catch(() =>
+    status("Penyimpanan lokal tidak tersedia. Aktifkan sebelum membayar."),
+  );
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const file = $("file").files[0],
@@ -60,7 +37,7 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan model AI lokal…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=12");
+      await import("/local.mjs?v=13");
     const dictionary = $("engine").value === "dictionary";
     if (dictionary && (source !== "id" || target !== "ja" || ext !== "pdf"))
       throw Error("Kamus hanya untuk PDF Indonesia → Jepang.");
@@ -69,20 +46,36 @@ $("form").addEventListener("submit", async (e) => {
       : await createTranslator(source, target, $("engine").value, status);
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
+      let changed = false;
       const out = await translateWorkbook(
         await file.arrayBuffer(),
-        engine.translate,
+        async (text) => {
+          const value = await engine.translate(text);
+          if (value.trim() && value.trim() !== text.trim()) changed = true;
+          return value;
+        },
         progress,
       );
-      download(
+      if (!changed)
+        throw Error("Tidak ada teks Excel yang berubah. Tidak dikenai biaya.");
+      const { default: JSZip } =
+        await import("https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm");
+      const zip = await JSZip.loadAsync(out);
+      const sheets = zip.file(/^xl\/worksheets\/[^/]+\.xml$/).length;
+      if (!sheets) throw Error("Worksheet tidak ditemukan.");
+      await (
+        await checkout
+      ).offer(
         out,
         base + ".xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        sheets,
+        "Excel selesai. Rumus dipertahankan.",
       );
-      status("Selesai. Periksa formula, format dan hasil terjemahan.");
+      status("Terjemahan selesai. Periksa tagihan di bawah.");
     } else {
       const { translatePdf, readGlossary } =
-        await import("/pdf-overlay.mjs?v=12");
+        await import("/pdf-overlay.mjs?v=13");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
@@ -105,10 +98,15 @@ $("form").addEventListener("submit", async (e) => {
       const validated = await PDFDocument.load(bytes);
       if (validated.getPageCount() !== out.pages)
         throw Error("Jumlah halaman PDF berubah.");
-      download(bytes, base + ".pdf", "application/pdf");
-      status(
+      await (
+        await checkout
+      ).offer(
+        bytes,
+        base + ".pdf",
+        "application/pdf",
+        out.pages,
         (dictionary ? "Terjemahan parsial dengan kamus. " : "") +
-          "PDF diunduh. " +
+          "PDF siap. " +
           (out.translated ?? "—") +
           " area diterjemahkan, " +
           (out.unchanged ?? "—") +
@@ -121,6 +119,7 @@ $("form").addEventListener("submit", async (e) => {
           "Periksa teks yang masih asli, angka dan layout.",
       );
     }
+    status("Periksa cakupan terjemahan dan tagihan sebelum membayar.");
   } catch (err) {
     status(err.message || String(err));
   } finally {
