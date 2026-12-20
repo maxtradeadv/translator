@@ -27,12 +27,19 @@ jobs:
           node --check public/sw.js
           node --test
       - name: Deploy Worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN2 }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: '4.173.1'
-          command: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN2 }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          log="$RUNNER_TEMP/wrangler-deploy.log"
+          if ! npx --yes wrangler@4.173.1 deploy >"$log" 2>&1; then
+            cat "$log"
+            codes=$(grep -Eio 'code: [0-9]+|authentication error|permission denied|unauthorized|durable objects?|rate limit|workers paid|binding conflict|migration|not enabled|not permitted|ratelimit|invalid binding|already exists' "$log" | sort -u | paste -sd, - || true)
+            echo "::error::Worker deployment failed ($codes)"
+            exit 1
+          fi
+          cat "$log"
       - name: Verify live page
         run: |
           for attempt in $(seq 1 8); do
