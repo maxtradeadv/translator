@@ -16,8 +16,3 @@ class_name = "Order"
 [[migrations]]
 tag = "orders-v1"
 new_sqlite_classes = ["Order"]
-
-[[ratelimits]]
-name = "CHECKOUT_LIMIT"
-namespace_id = "1301"
-simple = { limit = 10, period = 60 }
