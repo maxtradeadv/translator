@@ -114,7 +114,7 @@ export async function processOrder(action, body, env) {
     const id = "TR-" + crypto.randomUUID().replaceAll("-", "");
     const amount = price(count);
     const ticket = await seal({ id, count, key, created: Date.now() }, env);
-    const response = await fetch(snap + "/snap/v1/transactions", {
+    const options = {
       method: "POST",
       headers: {
         ...headers,
@@ -136,32 +136,35 @@ export async function processOrder(action, body, env) {
         expiry: { unit: "hours", duration: 1 },
       }),
       signal: AbortSignal.timeout(18000),
-    });
-    const result = await response.json();
+    };
+    const checkout = () => fetch(snap + "/snap/v1/transactions", options);
+    let response = await checkout();
+    let result = await response.json();
+    // Some merchants may use only the dashboard notification URL. Polling still verifies settlement.
+    if (
+      response.status === 403 &&
+      /override.notification|notification.url/i.test(
+        String(result.error_messages || result.status_message),
+      )
+    ) {
+      delete options.headers["X-Override-Notification"];
+      response = await checkout();
+      result = await response.json();
+    }
+
     if (
       !response.ok ||
       !result.redirect_url ||
       new URL(result.redirect_url).origin !== snap
     ) {
       const reason = String(
-        result.error_messages || result.status_message || "",
+        result.error_messages ||
+          result.status_message ||
+          result.message ||
+          result.error ||
+          "",
       );
-      const category =
-        response.status === 401
-          ? "autentikasi Server Key"
-          : response.status === 403
-            ? "akses merchant"
-            : /payment.method|enabled_payments|gopay|qris/i.test(reason)
-              ? "metode pembayaran"
-              : /merchant|activat|registration/i.test(reason)
-                ? "aktivasi merchant"
-                : /notification/i.test(reason)
-                  ? "URL notifikasi"
-                  : /expiry/i.test(reason)
-                    ? "waktu kedaluwarsa"
-                    : /order_id/i.test(reason)
-                      ? "ID pesanan"
-                      : "checkout";
+      const category = diagnosis(response.status, reason);
       console.error("Snap checkout unavailable", response.status, category);
 
       return json(
@@ -198,4 +201,37 @@ export async function processOrder(action, body, env) {
     total: price(order.count),
     key: state === "paid" ? order.key : undefined,
   });
+}
+
+export function diagnosis(status, reason) {
+  const rules = [
+    [/notification/i, "URL notifikasi"],
+    [
+      /whitelist|ip address|ip restriction|unauthorized ip|allowlist/i,
+      "pembatasan IP",
+    ],
+    [
+      /go.?pay|qris|payment (method|channel)|enabled_payments/i,
+      "metode pembayaran GoPay atau QRIS",
+    ],
+    [
+      /not (yet )?activ|deactiv|activation|registration|onboard|verif|not live|go live/i,
+      "aktivasi akun production",
+    ],
+    [/suspend|blocked|disabled|restricted/i, "akun atau fitur dibatasi"],
+    [
+      /server.key|access.key|credential|authentication|unauthori/i,
+      "autentikasi Server Key",
+    ],
+    [/permission|scope|privilege|access denied/i, "izin akses Snap"],
+    [/expiry/i, "waktu kedaluwarsa"],
+    [/order_id/i, "ID pesanan"],
+    [/production|sandbox/i, "lingkungan akun"],
+    [/transaction.*limit|amount/i, "batas nominal"],
+    [/merchant/i, "akses merchant"],
+  ];
+  return (
+    rules.find(([pattern]) => pattern.test(reason))?.[1] ??
+    (status === 401 ? "autentikasi Server Key" : "checkout")
+  );
 }
