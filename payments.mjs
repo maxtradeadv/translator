@@ -104,7 +104,7 @@ export async function processOrder(action, body, env) {
     ? "https://api.midtrans.com"
     : "https://api.sandbox.midtrans.com";
   const headers = {
-    Authorization: "Basic " + btoa(env.MIDTRANS_SERVER_KEY + ":"),
+    Authorization: "Basic " + btoa(env.MIDTRANS_SERVER_KEY.trim() + ":"),
     Accept: "application/json",
     "Content-Type": "application/json",
   };
@@ -131,7 +131,7 @@ export async function processOrder(action, body, env) {
             quantity: 1,
           },
         ],
-        enabled_payments: ["gopay", "qris"],
+        enabled_payments: ["gopay"],
         callbacks: { finish: "https://translator.maxsave.workers.dev/" },
         expiry: { unit: "hours", duration: 1 },
       }),
@@ -143,12 +143,30 @@ export async function processOrder(action, body, env) {
       !result.redirect_url ||
       new URL(result.redirect_url).origin !== snap
     ) {
-      console.error("Snap checkout unavailable", response.status);
+      const reason = String(
+        result.error_messages || result.status_message || "",
+      );
+      const category =
+        response.status === 401
+          ? "autentikasi Server Key"
+          : response.status === 403
+            ? "akses merchant"
+            : /payment.method|enabled_payments|gopay|qris/i.test(reason)
+              ? "metode pembayaran"
+              : /merchant|activat|registration/i.test(reason)
+                ? "aktivasi merchant"
+                : /notification/i.test(reason)
+                  ? "URL notifikasi"
+                  : /expiry/i.test(reason)
+                    ? "waktu kedaluwarsa"
+                    : /order_id/i.test(reason)
+                      ? "ID pesanan"
+                      : "checkout";
+      console.error("Snap checkout unavailable", response.status, category);
 
       return json(
         {
-          error:
-            "Midtrans belum dapat membuka pembayaran. Belum ada tagihan yang perlu dibayar.",
+          error: `Midtrans belum dapat membuka pembayaran (${response.status} · ${category}). Tidak perlu membayar.`,
         },
         502,
       );
