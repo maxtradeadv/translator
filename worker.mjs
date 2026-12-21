@@ -31,8 +31,12 @@ export default {
       env.MIDTRANS_SIGNATURE_SECRET_KEY &&
       ["production", "sandbox"].includes(env.MIDTRANS_ENV)
     );
+    if (url.pathname === "/api/config")
+      return json({ freeDownloads: env.FREE_DOWNLOADS === "true" });
     if (url.pathname === "/api/health")
       return json({ ready, version: 13 }, ready ? 200 : 503);
+    if (url.pathname === "/api/orders" && env.FREE_DOWNLOADS === "true")
+      return json({ error: "Unduhan gratis. Muat ulang halaman untuk melanjutkan." }, 503);
     if (!ready) return json({ error: "Pembayaran belum dikonfigurasi." }, 503);
     const action = new Map([
       ["/api/orders", "create"],

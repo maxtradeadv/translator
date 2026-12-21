@@ -1,6 +1,33 @@
 const $ = (id) => document.getElementById(id);
 const status = (s) => ($("status").textContent = s);
-status("Siap. Pilih dokumen dan bahasa.");
+let freeDownloads = false;
+let downloadUrl;
+async function configure() {
+  const response = await fetch("/api/config", { cache: "no-store" });
+  if (!response.ok) throw Error();
+  const config = await response.json();
+  if (typeof config.freeDownloads !== "boolean") throw Error();
+  freeDownloads = config.freeDownloads;
+  $("trial").hidden = !freeDownloads;
+  $("pricing").hidden = $("payment").hidden = freeDownloads;
+  $("go").disabled = false;
+  status("Siap. Pilih dokumen dan bahasa.");
+}
+configure().catch(() => status("Gagal memuat pengaturan. Muat ulang halaman."));
+
+async function offer(bytes, name, type, count, summary) {
+  if (!freeDownloads)
+    return (await checkout).offer(bytes, name, type, count, summary);
+  const note = document.createElement("p");
+  note.textContent = summary;
+  const link = document.createElement("a");
+  downloadUrl = URL.createObjectURL(new Blob([bytes], { type }));
+  link.href = downloadUrl;
+  link.download = name;
+  link.className = "download";
+  link.textContent = "↓ Unduh gratis · " + name;
+  $("result").append(note, link);
+}
 const progress = (n, total) => {
   $("progress").max = Math.max(total, 1);
   $("progress").value = n;
@@ -10,7 +37,7 @@ const checkout = import("/checkout.mjs?v=13");
 checkout
   .then((m) => m.restore())
   .catch(() =>
-    status("Penyimpanan lokal tidak tersedia. Aktifkan sebelum membayar."),
+    status("Pesanan lama tidak dapat dimuat."),
   );
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -31,6 +58,7 @@ $("form").addEventListener("submit", async (e) => {
     return;
   }
   $("go").disabled = true;
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
   $("result").replaceChildren();
   $("progress").value = 0;
   let engine;
@@ -58,16 +86,13 @@ $("form").addEventListener("submit", async (e) => {
       const zip = await JSZip.loadAsync(out);
       const sheets = zip.file(/^xl\/worksheets\/[^/]+\.xml$/).length;
       if (!sheets) throw Error("Worksheet tidak ditemukan.");
-      await (
-        await checkout
-      ).offer(
+      await offer(
         out,
         base + ".xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         sheets,
         "Excel selesai. Rumus dipertahankan.",
       );
-      status("Terjemahan selesai. Periksa tagihan di bawah.");
     } else {
       const { translatePdf } = await import("/pdf-overlay.mjs?v=13");
       const out = await translatePdf(
@@ -91,9 +116,7 @@ $("form").addEventListener("submit", async (e) => {
       const validated = await PDFDocument.load(bytes);
       if (validated.getPageCount() !== out.pages)
         throw Error("Jumlah halaman PDF berubah.");
-      await (
-        await checkout
-      ).offer(
+      await offer(
         bytes,
         base + ".pdf",
         "application/pdf",
@@ -111,7 +134,7 @@ $("form").addEventListener("submit", async (e) => {
           "Periksa teks yang masih asli, angka dan layout.",
       );
     }
-    status("Periksa cakupan terjemahan dan tagihan sebelum membayar.");
+    status(freeDownloads ? "Terjemahan selesai. Unduh hasil sebelum menutup halaman atau menerjemahkan lagi." : "Periksa cakupan terjemahan dan tagihan sebelum membayar.");
   } catch (err) {
     status(err.message || String(err));
   } finally {

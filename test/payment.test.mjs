@@ -99,3 +99,22 @@ test("Snap checkout, private status, signed webhook, duplicate and retry", async
     });
   assert.equal((await (await send("status", record)).json()).key, order.key);
 });
+
+test("free downloads pause new orders without changing payment health", async () => {
+  const env = {
+    FREE_DOWNLOADS: "true",
+    MIDTRANS_ENV: "sandbox",
+    MIDTRANS_SERVER_KEY: "test",
+    MIDTRANS_SIGNATURE_SECRET_KEY: "test",
+  };
+  const request = (path, method = "GET") =>
+    new Request("https://example.org/api/" + path, { method });
+  const config = await worker.fetch(request("config"), env);
+  assert.deepEqual(await config.json(), { freeDownloads: true });
+  const normal = await worker.fetch(request("config"), {});
+  assert.deepEqual(await normal.json(), { freeDownloads: false });
+  assert.equal((await worker.fetch(request("health"), env)).status, 200);
+  const order = await worker.fetch(request("orders", "POST"), env);
+  assert.equal(order.status, 503);
+  assert.match((await order.json()).error, /gratis/);
+});

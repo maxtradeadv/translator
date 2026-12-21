@@ -8,3 +8,6 @@ run_worker_first = true
 
 [vars]
 MIDTRANS_ENV = "production"
+
+# Set to "false" and redeploy to resume payment for new translations.
+FREE_DOWNLOADS = "true"
