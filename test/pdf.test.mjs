@@ -144,3 +144,46 @@ test("only wide English prose can merge across dates, never amounts", () => {
   assert.equal(mergeProse([a,b],800).length,2);
   assert.equal(mergeProse([a,{...b,text:b.text+" Rp100"}],800,true).length,2);
 });
+
+test("recover two Indonesian dates after lost markers across all target languages", async () => {
+  const text = "Surat Keputusan Direksi pada tanggal 6 September 1993 dan telah mendapatkan pengesahan pada tanggal 28 Desember 1992 dari Menteri";
+  for (const [target, month] of Object.entries({
+    en: "December", th: "ธันวาคม", ja: "12月", zh: "12月", "zh-TW": "12月",
+    ko: "12월", de: "Dezember", ar: "ديسمبر", ru: "декабря", vi: "tháng 12",
+    fr: "décembre", es: "diciembre",
+  })) {
+    const parts = [];
+    const result = await safeTranslate(text, s => {
+      if (s.includes("ZQLOCK")) return "missing markers";
+      parts.push(s);
+      return "訳";
+    }, "id", target);
+    assert.deepEqual(parts, ["Surat Keputusan Direksi pada tanggal",
+      "dan telah mendapatkan pengesahan pada tanggal", "dari Menteri"]);
+    assert.ok(result.includes(month), result);
+    assert.match(result, /1993.*1992/);
+    assert.doesNotMatch(result, /ZQLOCK|254[0-9]|253[0-9]/);
+  }
+});
+
+test("retry copied prose, preserve amounts and reject injected digits", async () => {
+  const input = "Jumlah yang harus dibayar sebesar Rp1.200,50";
+  const result = await safeTranslate(input, s => s.includes("ZQLOCK")
+    ? "Total Jumlah yang harus dibayar sebesar ZQLOCKAAQZ" : "Montant dû", "id", "fr");
+  assert.equal(result, "Montant dû Rp1.200,50");
+  await assert.rejects(safeTranslate(input, () => "Total ٥", "id", "ar"));
+  assert.equal(await safeTranslate("Total 25%", s => s.includes("ZQLOCK") ? s : "Jumlah",
+    "en", "id"), "Jumlah 25%");
+});
+
+test("standalone Thai dates stay Gregorian and invalid dates remain untouched", async () => {
+  assert.equal(await safeTranslate("28 Desember 1992", assert.fail, "id", "th"), "28 ธันวาคม 1992");
+  assert.equal(await safeTranslate("31 Februari 2024", assert.fail, "id", "th"), "31 Februari 2024");
+});
+
+test("retry unchanged long prose without dates", async () => {
+  const input = "Jumlah dana pensiun ditentukan berdasarkan hasil pengembangan investasi";
+  const result = await safeTranslate(input, s => s === input ? s :
+    s.startsWith("Jumlah") ? "Pension funds are determined" : "by investment returns", "id", "en");
+  assert.equal(result, "Pension funds are determined by investment returns");
+});

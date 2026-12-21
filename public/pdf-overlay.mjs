@@ -270,7 +270,7 @@ Object.assign(jaTerms, extraJa, {
     "24時間対応のBNI Callへお問い合わせください",
 });
 // Merge only adjacent long prose lines of similar geometry; do not merge table cells.
-export function mergeProse(regions, width, en = false) {
+export function mergeProse(regions, width, allowDates = false) {
   const sorted = [...regions].sort((a, b) => a.y - b.y || a.x - b.x),
     out = [];
   for (const b of sorted) {
@@ -280,7 +280,7 @@ export function mergeProse(regions, width, en = false) {
       !r.ocr &&
       !r.keep &&
       !r.header &&
-      !/\d/.test(en && r.w > width * 0.6
+      !/\d/.test(allowDates && r.w > width * 0.6
         ? r.text.replace(fullDate, date => english(date) ? "" : date)
         : r.text) &&
       !sensitive(r.text) &&
@@ -412,7 +412,7 @@ const months =
   "januari februari maret april mei juni juli agustus september oktober november desember".split(
     " ",
   );
-const fullDate = new RegExp(String.raw`\b\d{1,2} (?:${months.join("|")}) \d{4}\b`, "gi");
+const fullDate = new RegExp(String.raw`\b\d{1,2}\s+(?:${months.join("|")})\s+\d{4}\b`, "gi");
 const numeric = (s) =>
   JSON.stringify(s.match(/[+−-]?\d+(?:[.,:/-]\d+)*%?/g) || []);
 const enTerms = new Map(Object.entries({
@@ -583,6 +583,55 @@ function sensitive(text) {
     /^(?=.*\d)[A-Z\d./_-]+$/.test(text.trim())
   );
 }
+const dateFormats = new Map();
+function renderDate(value, target) {
+  const [day, name, year] = value.toLowerCase().split(/\s+/);
+  const month = months.indexOf(name);
+  if (month < 0 || !/^\d{4}$/.test(year) || +year < 1000) return value;
+  const date = new Date(Date.UTC(+year, month, +day));
+  if (date.getUTCMonth() !== month) return value;
+  if (!dateFormats.has(target))
+    dateFormats.set(target, new Intl.DateTimeFormat(target === "en" ? "en-GB" : target, {
+      calendar: "gregory", numberingSystem: "latn", timeZone: "UTC",
+      day: "numeric", month: "long", year: "numeric",
+    }));
+  return dateFormats.get(target).format(date);
+}
+
+const marker = /ZQLOCK[A-Z]{2}QZ/gi;
+function copiedPhrase(input, output) {
+  const words = s => s.toLowerCase().match(/[\p{L}\p{M}]+/gu) || [];
+  const src = words(input.replace(marker, " ")).join(" ");
+  const dst = words(output.replace(marker, " "));
+  for (let i = 0; i + 4 <= dst.length; i++) {
+    const phrase = dst.slice(i, i + 4).join(" ");
+    if (phrase.length >= 18 && (" " + src + " ").includes(" " + phrase + " "))
+      return true;
+  }
+  return false;
+}
+
+// Retry only plain text. No number, product code or date goes to the model.
+async function retryParts(masked, translate) {
+  const pieces = masked.split(/(ZQLOCK[A-Z]{2}QZ|[;!?。！？]+\s*|[.,]\s+)/g);
+  if (pieces.length === 1) {
+    const words = masked.trim().split(/\s+/);
+    if (words.length < 8) throw Error("Periksa terjemahan");
+    const middle = Math.floor(words.length / 2);
+    pieces.splice(0, 1, words.slice(0, middle).join(" "), " ", words.slice(middle).join(" "));
+  }
+  if (pieces.length > 41) throw Error("Terlalu banyak bagian");
+  for (let i = 0; i < pieces.length; i += 2) {
+    const part = pieces[i].trim();
+    if (!/\p{L}/u.test(part)) continue;
+    const translated = (await translate(part)).trim();
+    if (!/\p{L}/u.test(translated) || /ZQLOCK|\p{N}/iu.test(translated))
+      throw Error("Data berubah");
+    pieces[i] = pieces[i].replace(part, () => translated);
+  }
+  return pieces.join("").trim();
+}
+
 export async function safeTranslate(
   text,
   translate,
@@ -595,13 +644,13 @@ export async function safeTranslate(
   if (exact) return exact;
   if (!translate) return text;
   if (protectedText(text) || sensitive(text)) return text;
+  if (/ZQLOCK/i.test(text)) return text;
   const locked = [];
   // Keep full dates together so the model cannot change the month.
-  const en = source === "id" && target === "en";
   const mask =
-    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|(?:Rp\.?\s*)?[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
-  const pattern = en ? new RegExp(fullDate.source + "|" + mask.source, "gi") : mask;
-  const masked = text.replace(pattern,
+    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\bRp\.?\s*[+−-]?\d+(?:[.,]\d+)*%?|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
+  const pattern = source === "id" ? new RegExp(fullDate.source + "|" + mask.source, "gi") : mask;
+  const compact = text.replace(pattern,
     (v) => {
       const key =
         "ZQLOCK" +
@@ -610,22 +659,51 @@ export async function safeTranslate(
           65 + (locked.length % 26),
         ) +
         "QZ";
-      locked.push({ key, v: en && /\s/.test(v) ? english(v) ?? v : v });
-      return " " + key + " ";
+      locked.push({ key, original: v, v: source === "id" && /^\d{1,2}\s/.test(v) ? renderDate(v, target) : v });
+      return key;
     },
   );
-  if (!masked.replace(/ZQLOCK[A-Z]{2}QZ/g, "").match(/\p{L}/u)) return text;
-  let result = (await translate(masked)).trim();
-  if (result === masked.trim()) return text;
-  const keys = result.match(/ZQLOCK[A-Z]{2}QZ/gi) || [];
-  if (keys.join().toUpperCase() !== locked.map((x) => x.key).join())
-    throw Error("Urutan data berubah");
-  for (const { key, v } of locked)
-    result = result.replace(new RegExp(key, "i"), () => v);
-  if (!result || numeric(result) !== numeric(text) || /ZQLOCK/i.test(result))
-    throw Error("Data berubah");
-  if (ja && !/[ぁ-んァ-ヶ一-龯]/u.test(result)) return text;
-  return result;
+  const masked = compact.replace(marker, " $& ").replace(/ +/g, " ");
+  const restore = (result, localized) => {
+    let index = 0;
+    const output = result.replace(marker, key => {
+      const item = locked[index++];
+      if (!item || key.toUpperCase() !== item.key) throw Error("Urutan data berubah");
+      return localized ? item.v : item.original;
+    });
+    if (index !== locked.length || !output || /ZQLOCK/i.test(output))
+      throw Error("Data berubah");
+    return output;
+  };
+  const validate = result => {
+    // Validate with source dates before allowing locale-specific date order.
+    if (!/\p{L}/u.test(result.replace(marker, "")) ||
+        numeric(restore(result, false)) !== numeric(text) ||
+        /\p{N}/u.test(result.replace(marker, "")) ||
+        copiedPhrase(masked, result))
+      throw Error("Periksa terjemahan");
+    return restore(result, true);
+  };
+  if (!/\p{L}/u.test(masked.replace(marker, "")))
+    return restore(compact, true);
+  const canRetry = locked.length || /[;!?。！？]|[.,]\s/.test(masked) ||
+    masked.trim().split(/\s+/).length >= 8;
+  let output;
+  try {
+    const result = (await translate(masked)).trim();
+    if (result === masked.trim()) {
+      if (!canRetry) return text;
+      throw Error("Teks tidak berubah");
+    }
+    output = validate(result);
+  } catch (error) {
+    if (!canRetry) throw error;
+    const retry = await retryParts(masked, translate);
+    if (retry === masked.trim()) return text;
+    output = validate(retry);
+  }
+  if (ja && !/[ぁ-んァ-ヶ一-龯]/u.test(output)) return text;
+  return output;
 }
 const center = (b) => b.x + b.w / 2;
 export function structure(regions, ja, en = false) {
@@ -819,7 +897,7 @@ export async function translatePdf(
         const ja = source === "id" && target === "ja";
         const en = source === "id" && target === "en";
         const original = regions;
-        regions = mergeProse(structure(regions, ja, en), c.width, en);
+        regions = mergeProse(structure(regions, ja, en), c.width, source === "id");
         const translated = [];
         for (let [j, b] of regions.entries()) {
           if (
