@@ -187,3 +187,24 @@ test("retry unchanged long prose without dates", async () => {
     s.startsWith("Jumlah") ? "Pension funds are determined" : "by investment returns", "id", "en");
   assert.equal(result, "Pension funds are determined by investment returns");
 });
+
+test("preserve repeated legal names in translated prose without flagging copied text", async () => {
+  const name = "PT Bank Negara Indonesia (Persero) Tbk";
+  const text = "Dana Pensiun " + name + " didirikan oleh " + name;
+  const output = await safeTranslate(text, s => {
+    assert.ok(!s.includes("Bank Negara"));
+    return s.replace("Dana Pensiun", "กองทุนบำนาญ").replace("didirikan oleh", "ก่อตั้งโดย");
+  }, "id", "th");
+  assert.equal(output, "กองทุนบำนาญ " + name + " ก่อตั้งโดย " + name);
+});
+
+test("paragraphs retain independent original boxes for line retries", () => {
+  const rows = ["Dana pensiun didirikan oleh lembaga keuangan terkait",
+    "sesuai keputusan pada tanggal 6 September 1993 dan",
+    "telah mendapatkan pengesahan pada tanggal 28 Desember 1992."].map(
+      (text, i) => ({ text, x: 10, y: i * 14, w: 710, h: 12 }));
+  const merged = mergeProse(rows, 800, true);
+  assert.equal(merged.length, 1);
+  assert.deepEqual(merged[0].sourceLines, rows);
+  assert.ok(merged[0].sourceLines.every(line => !line.sourceLines));
+});

@@ -308,6 +308,7 @@ export function mergeProse(regions, width, allowDates = false) {
         h: bottom - a.y,
         text: a.text + " " + b.text,
         paragraph: true,
+        sourceLines: [...(a.sourceLines ?? [a]), b],
         originalHeight: a.originalHeight || a.h,
         last: b,
       };
@@ -648,7 +649,7 @@ export async function safeTranslate(
   const locked = [];
   // Keep full dates together so the model cannot change the month.
   const mask =
-    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\bRp\.?\s*[+−-]?\d+(?:[.,]\d+)*%?|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
+    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:PT\.?\s+Bank Negara Indonesia(?:\s+\(Persero\))?(?:\s+Tbk)?|Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\bRp\.?\s*[+−-]?\d+(?:[.,]\d+)*%?|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
   const pattern = source === "id" ? new RegExp(fullDate.source + "|" + mask.source, "gi") : mask;
   const compact = text.replace(pattern,
     (v) => {
@@ -963,6 +964,13 @@ export async function translatePdf(
             cache.set(key, s);
           }
           const text = cache.get(key);
+          // A bad translation or an oversized paragraph must not discard
+          // valid neighbouring lines. Retry their original boxes independently.
+          if (b.sourceLines && (!text || text.trim() === b.text.trim() ||
+              !paint(ctx, b, text, target, true))) {
+            regions.push(...b.sourceLines);
+            continue;
+          }
           if (text === null) {
             skipped++;
             reviewPages.add(i);
