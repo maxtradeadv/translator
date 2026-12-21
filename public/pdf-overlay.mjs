@@ -270,7 +270,7 @@ Object.assign(jaTerms, extraJa, {
     "24時間対応のBNI Callへお問い合わせください",
 });
 // Merge only adjacent long prose lines of similar geometry; do not merge table cells.
-export function mergeProse(regions, width) {
+export function mergeProse(regions, width, en = false) {
   const sorted = [...regions].sort((a, b) => a.y - b.y || a.x - b.x),
     out = [];
   for (const b of sorted) {
@@ -280,7 +280,9 @@ export function mergeProse(regions, width) {
       !r.ocr &&
       !r.keep &&
       !r.header &&
-      !/\d/.test(r.text) &&
+      !/\d/.test(en && r.w > width * 0.6
+        ? r.text.replace(fullDate, date => english(date) ? "" : date)
+        : r.text) &&
       !sensitive(r.text) &&
       r.w > width * 0.32 &&
       r.text.length > 40 &&
@@ -410,8 +412,100 @@ const months =
   "januari februari maret april mei juni juli agustus september oktober november desember".split(
     " ",
   );
+const fullDate = new RegExp(String.raw`\b\d{1,2} (?:${months.join("|")}) \d{4}\b`, "gi");
 const numeric = (s) =>
   JSON.stringify(s.match(/[+−-]?\d+(?:[.,:/-]\d+)*%?/g) || []);
+const enTerms = new Map(Object.entries({
+  "Maksimalkan Investasi": "Maximize your investment",
+  "DPLK Simponi melalui": "in DPLK Simponi with",
+  "Maksimalkan Investasi DPLK Simponi melalui wondr by BNI":
+    "Make the most of your DPLK Simponi investment with wondr by BNI",
+  "Program Pensiun Iuran Pasti - Syariah": "Sharia-Compliant Defined Contribution Pension Plan",
+  "Informasi Untuk Anda": "Information for You",
+  "Untuk Informasi": "For more information",
+  "Hubungi Layanan 24 Jam BNI Call": "Contact BNI Call 24 hours a day",
+  "No Rekening": "Account No.", "Nomor Rekening": "Account Number",
+  "Tanggal Lahir": "Date of Birth", "Usia Pensiun Normal": "Normal Retirement Age",
+  "Tanggal Pensiun Normal": "Normal Retirement Date", "Tanggal Cetak": "Print Date",
+  "Periode Rekening Koran": "Statement Period", Periode: "Period",
+  "Ringkasan Saldo": "Balance Summary", "Saldo Awal": "Opening Balance",
+  "Saldo Akhir": "Closing Balance", "Total Saldo": "Total Balance",
+  "Hasil Pengembangan": "Investment Returns", "Total Hasil Pengembangan": "Total Investment Returns",
+  "Porsi Pribadi": "Employee Share", "Porsi Perusahaan": "Employer Share",
+  "Iuran Pribadi": "Personal Contributions", "Iuran Perusahaan": "Employer Contributions",
+  "Total Akumulasi Iuran": "Total Contributions to Date", "Total Pengalihan Dana": "Total Funds Transferred",
+  Pribadi: "Individual", Perusahaan: "Company", Keterangan: "Description",
+  "Saldo (Rp)": "Balance (Rp)", Saldo: "Balance", "Jumlah Unit (Unit)": "Units Held (Units)",
+  Tanggal: "Date", Jenis: "Type", Transaksi: "Transaction", Akad: "Contract",
+  "Tanggal Transaksi": "Transaction Date", "Jenis Transaksi": "Transaction Type",
+  "Nilai Transaksi": "Transaction Amount", "Tanggal Valuta": "Value Date",
+  "Tanggal NAB": "NAV Date", NAB: "NAV", "Harga Per Unit": "Unit Price",
+  "Harga Per Unit (Rp)": "Unit Price (Rp)", "Nilai Transaksi (Rp)": "Amount (Rp)",
+  "Biaya Administrasi Kepesertaan": "Membership Administration Fee",
+  "Biaya Pengelolaan Dana": "Fund Management Fee", "Biaya Administrasi": "Administration Fee",
+  "Biaya Pembukaan Rekening": "Account Opening Fee", "Tanpa Biaya": "Free of Charge",
+  "Biaya Pengalihan ke DPLK Lain": "Transfer Fee to Another DPLK",
+  Biaya: "Fee", "Biaya - biaya": "Fees", Catatan: "Notes",
+  "Nama Bank": "Bank Name", "Jenis Channel Setoran": "Deposit Method",
+  "Cara Melakukan Setoran / Top Up Iuran": "How to Make or Top Up Contributions",
+  "Kantor Cabang": "Branch", "Melalui Teller": "At the Teller",
+  "Melalui Menu Transfer": "Via the Transfer Menu", Autodebet: "Direct Debit",
+  "Paket Investasi": "Investment Plan", "Komposisi Paket Investasi": "Asset Allocation",
+  "Penjelasan Paket Investasi": "Investment Plan Details",
+  "Perubahan Paket Investasi": "Investment Plan Changes",
+  Deposito: "Time Deposits", Obligasi: "Bonds", Saham: "Stocks",
+  Reksadana: "Mutual Funds", "Pasar Uang": "Money Market Instruments",
+  "Deposito Syariah": "Sharia Time Deposits", "Pasar Uang Syariah": "Sharia Money Market Instruments",
+  "Obligasi Syariah": "Sukuk", Telepon: "Phone", Halaman: "Page",
+}).map(([k, v]) => [normalize(k), v]));
+
+export function english(text, age = false) {
+  const key = normalize(text);
+  const term = enTerms.get(key);
+  if (term && numeric(term) === numeric(text))
+    return term + (/:\s*$/.test(text) ? ":" : "");
+  const date = key.match(/^(:?\s*)(\d{1,2}) ([a-z]+) (\d{4})$/);
+  if (date) {
+    const month = months.indexOf(date[3]);
+    const d = new Date(Date.UTC(+date[4], month, +date[2]));
+    if (month >= 0 && d.getUTCMonth() === month)
+      return date[1] + date[2] + " " + d.toLocaleString("en-GB", {month:"long", timeZone:"UTC"}) + " " + date[4];
+  }
+  if (age && /^:?\s*\d+ tahun$/.test(key)) return key.replace("tahun", "years");
+  if (/^halaman \d+$/.test(key)) return key.replace("halaman", "Page");
+  if (/^\d+ digit nomor rekening$/.test(key)) return key.replace(" digit nomor rekening", "-digit account number");
+
+  // Translate only complete lists of known instruments, retaining product names.
+  const plan = text.trim().match(/^(Simponi [a-z ]+)\s*\((\d+(?:[.,]\d+)?%[^()]+)\)$/i);
+  const list = plan ? plan[2] : text.trim();
+  if (!/^(?:\d+(?:[.,]\d+)?%\s*)?(?:deposito|pasar uang|obligasi|saham|reksadana)\b/i.test(list)) return;
+  const parts = list.split(/(\d+(?:[.,]\d+)?%|,|&|\bdan\/atau\b|\bdan\b|\batau\b)/i);
+  const words = [];
+  for (const p of parts) {
+    const part = p.trim().toLowerCase();
+    if (!part) continue;
+    if (/^(?:[\d.,]+%|,|&)$/.test(part)) words.push(part);
+    else if (/^(?:dan\/atau|dan|atau)$/.test(part))
+      words.push(part.replace("dan", "and").replace("atau", "or"));
+    else if (/^(deposito|pasar uang|obligasi|saham|reksadana)( syariah)?$/.test(part) && enTerms.has(part))
+      words.push(enTerms.get(part));
+    else return;
+  }
+  const result = words.join(" ").replace(/ ,/g, ",");
+  if (numeric(result) === numeric(text))
+    return plan ? plan[1].trim() + " (" + result + ")" : result;
+}
+
+const enHeaders = new Map([
+  ["Transaction Date", ["Transaction", "Date"]],
+  ["Transaction Type", ["Transaction", "Type"]],
+  ["Transaction Amount", ["Transaction", "Amount"]],
+  ["Amount (Rp)", ["Amount", "(Rp)"]],
+  ["Unit Price (Rp)", ["Unit Price", "(Rp)"]],
+  ["Unit Price", ["Unit", "Price"]],
+  ["NAV Date", ["NAV", "Date"]],
+  ["Value Date", ["Value", "Date"]],
+]);
 export function japanese(text, age = false) {
   const key = normalize(text),
     term = glossary.get(key);
@@ -497,13 +591,17 @@ export async function safeTranslate(
   age = false,
 ) {
   const ja = source === "id" && target === "ja";
-  const exact = ja && japanese(text, age);
+  const exact = ja ? japanese(text, age) : source === "id" && target === "en" && english(text, age);
   if (exact) return exact;
   if (!translate) return text;
   if (protectedText(text) || sensitive(text)) return text;
   const locked = [];
-  const masked = text.replace(
-    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|(?:Rp\.?\s*)?[+−-]?\d+(?:[.,:/-]\d+)*%?/gi,
+  // Keep full dates together so the model cannot change the month.
+  const en = source === "id" && target === "en";
+  const mask =
+    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|(?:Rp\.?\s*)?[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
+  const pattern = en ? new RegExp(fullDate.source + "|" + mask.source, "gi") : mask;
+  const masked = text.replace(pattern,
     (v) => {
       const key =
         "ZQLOCK" +
@@ -512,7 +610,7 @@ export async function safeTranslate(
           65 + (locked.length % 26),
         ) +
         "QZ";
-      locked.push({ key, v });
+      locked.push({ key, v: en && /\s/.test(v) ? english(v) ?? v : v });
       return " " + key + " ";
     },
   );
@@ -530,7 +628,7 @@ export async function safeTranslate(
   return result;
 }
 const center = (b) => b.x + b.w / 2;
-export function structure(regions, ja) {
+export function structure(regions, ja, en = false) {
   const used = new Set(),
     out = [];
   for (const a of [...regions].sort((a, b) => a.y - b.y || a.x - b.x)) {
@@ -560,7 +658,7 @@ export function structure(regions, ja) {
     )
       a.keep = true;
     if (label && /\b(usia|umur)\b/i.test(label.text)) a.age = true;
-    if (ja && /^(tanggal|jenis|harga|nilai)$/i.test(a.text.trim())) {
+    if ((ja || en) && /^(tanggal|jenis|harga|nilai)$/i.test(a.text.trim())) {
       const b = regions
         .filter(
           (b) =>
@@ -572,7 +670,7 @@ export function structure(regions, ja) {
             Math.abs(a.h - b.h) < a.h * 0.3,
         )
         .sort((u, v) => u.y - v.y)[0];
-      if (b && glossary.has(normalize(a.text + " " + b.text))) {
+      if (b && !a.keep && !b.keep && (en ? enHeaders.has(english(a.text + " " + b.text)) : glossary.has(normalize(a.text + " " + b.text)))) {
         // Keep the gap untouched so that rules and shading survive.
         used.add(b);
         out.push({
@@ -719,20 +817,21 @@ export async function translatePdf(
             );
         }
         const ja = source === "id" && target === "ja";
+        const en = source === "id" && target === "en";
         const original = regions;
-        regions = mergeProse(structure(regions, ja), c.width);
+        regions = mergeProse(structure(regions, ja, en), c.width, en);
         const translated = [];
         for (let [j, b] of regions.entries()) {
           if (
             !/\p{L}/u.test(b.text) ||
             b.keep ||
             ((protectedText(b.text) || sensitive(b.text)) &&
-              !(ja && japanese(b.text, b.age)))
+              !(ja && japanese(b.text, b.age)) && !(en && english(b.text, b.age)))
           )
             continue;
           if (
             b.second &&
-            b.second.w > b.w &&
+            !en && b.second.w > b.w &&
             !/^(harga|tanggal nab)/i.test(b.text)
           ) {
             const first = b;
@@ -824,7 +923,7 @@ export async function translatePdf(
           // Fit both lines before erasing either source string.
           const split =
             b.second &&
-            (text === "基準価額算定日"
+            (en ? enHeaders.get(text) : text === "基準価額算定日"
               ? ["基準価額", "算定日"]
               : text === "1口当たり価格（Rp）"
                 ? ["1口当たり", "価格（Rp）"]
