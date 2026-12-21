@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  alignment, balanceRows,
   japanese,
   english,
   safeTranslate,
@@ -207,4 +208,27 @@ test("paragraphs retain independent original boxes for line retries", () => {
   assert.equal(merged.length, 1);
   assert.deepEqual(merged[0].sourceLines, rows);
   assert.ok(merged[0].sourceLines.every(line => !line.sourceLines));
+});
+
+test("infer alignment from columns even close to the page centre", () => {
+  const box = { x: 400, y: 40, w: 200, h: 16 };
+  const near = { ...box, y: 60, w: 120 };
+  assert.equal(alignment(box, [near], 1000), "left");
+  assert.equal(alignment(box, [{ ...near, x: 480 }], 1000), "right");
+  assert.equal(alignment(box, [{ ...near, x: 440 }], 1200), "center");
+  assert.equal(alignment({ ...box, header: true }, [near], 1000), "center");
+});
+
+test("row labels share size and baseline without shrinking unrelated text", () => {
+  const ctx = { save() {}, restore() {}, measureText: s => ({ width: s.length * 10 }) };
+  const a = { y: 0, h: 14, w: 100, fontSize: 12 };
+  const b = { ...a, y: 1, fontSize: 12.5 };
+  const title = { ...a, fontSize: 19 };
+  const next = { ...a, y: 24 };
+  balanceRows(ctx, [[a,"Label"], [b,"Long text for a narrow cell"], [title,"Title"], [next,"Other"]]);
+  assert.equal(a.rowSize, b.rowSize);
+  assert.equal(a.rowMid, b.rowMid);
+  assert.ok(a.rowSize >= 0.9 * a.fontSize);
+  assert.equal(title.rowSize, undefined);
+  assert.equal(next.rowSize, undefined);
 });

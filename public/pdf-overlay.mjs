@@ -27,6 +27,8 @@ function background(ctx, b) {
     p = ctx.getImageData(x, y, 1, 1).data;
   return "rgb(" + p[0] + "," + p[1] + "," + p[2] + ")";
 }
+const graphemes = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
 function wrap(ctx, text, width) {
   const tokens = text.match(/\S+\s*|\s+/gu) || [];
   const lines = [];
@@ -38,7 +40,13 @@ function wrap(ctx, text, width) {
     }
     if (line.trim()) lines.push(line.trimEnd());
     line = "";
-    for (const ch of token) {
+    if (ctx.measureText(token).width <= width) {
+      line = token;
+      continue;
+    }
+    const chars = graphemes?.segment(token) ?? token;
+    for (const item of chars) {
+      const ch = item.segment ?? item;
       if (line && ctx.measureText(line + ch).width > width) {
         lines.push(line);
         line = "";
@@ -84,68 +92,111 @@ function clearText(ctx, box, bg) {
     }
   }
 }
-function paint(ctx, b, text, target, measureOnly = false) {
-  const bg = b.bg || background(ctx, b);
-  const family = 'Arial, "Noto Sans", sans-serif';
-  const box = b.clean || b;
-  let size = b.fontSize || b.h * 0.78;
-  const initial = size;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(box.x, box.y, box.w, box.h);
-  ctx.clip();
-  const font = () =>
-    (ctx.font = (b.bold ? "bold " : "") + size + "px " + family);
-  font();
-  while (
-    !b.paragraph &&
-    ctx.measureText(text).width > box.w - 2 &&
-    size > initial * 0.55
-  ) {
-    size *= 0.96;
-    font();
+// Infer column alignment from neighbouring rows, independent of page padding.
+export function alignment(b, regions, pageWidth) {
+  if (b.header) return "center";
+  if (b.paragraph || b.w > pageWidth * 0.65) return "left";
+  const tolerance = Math.max(2, b.h * 0.18);
+  const votes = { left: 0, center: 0, right: 0 };
+  for (const q of regions) {
+    const distance = Math.abs(q.y - b.y);
+    if (distance < b.h * 0.7 || distance > b.h * 7 ||
+        Math.abs(q.w - b.w) < tolerance * 2 || q.h > b.h * 1.5) continue;
+    if (Math.abs(q.x - b.x) <= tolerance) votes.left++;
+    else if (Math.abs(center(q) - center(b)) <= tolerance) votes.center++;
+    else if (Math.abs(q.x + q.w - b.x - b.w) <= tolerance) votes.right++;
   }
-  let lines = [text];
-  if (b.paragraph || ctx.measureText(text).width > box.w - 2) {
-    lines = wrap(ctx, text, box.w - 2);
-    while (lines.length * size * 1.12 > box.h && size > 1) {
-      size *= 0.95;
-      font();
-      lines = wrap(ctx, text, box.w - 2);
+  if (votes.left && votes.left >= Math.max(votes.center, votes.right)) return "left";
+  if (votes.right > votes.center) return "right";
+  return votes.center || Math.abs(center(b) - pageWidth / 2) <= tolerance
+    ? "center" : "left";
+}
+
+const family = 'Arial, "Noto Sans", sans-serif';
+const fontStyle = (b, size) => (b.bold ? "bold " : "") + size + "px " + family;
+
+// Match nearby labels of the same original size. One very long label
+// can still shrink independently without making its entire row tiny.
+export function balanceRows(ctx, translated) {
+  const rows = [];
+  ctx.save();
+  for (const [b, text] of translated) {
+    if (b.paragraph || b.second) continue;
+    const mid = b.y + b.h / 2;
+    let row = rows.find(r => Math.abs(r.mid - mid) <= b.h * 0.22 &&
+      Math.abs(r.size - b.fontSize) <= b.fontSize * 0.1 && r.bold === !!b.bold);
+    if (!row) {
+      row = { mid, size: b.fontSize, bold: !!b.bold, cells: [], scale: 1 };
+      rows.push(row);
+    }
+    row.cells.push(b);
+    ctx.font = fontStyle(b, row.size);
+    const ratio = (b.w - 2) / Math.max(1, ctx.measureText(text).width);
+    row.scale = Math.min(row.scale, Math.max(0.9, ratio * 1.1));
+  }
+  ctx.restore();
+  for (const row of rows) {
+    if (row.cells.length < 2) continue;
+    for (const b of row.cells) {
+      b.rowSize = row.size * row.scale;
+      b.rowMid = row.mid;
     }
   }
-  if (size < initial * 0.6 || lines.length * size * 1.12 > box.h + 1) {
-    ctx.restore();
-    return false;
+}
+
+function paint(ctx, b, text, target, measureOnly = false) {
+  const bg = b.bg || background(ctx, b);
+
+  const box = b.clean || b;
+  const initial = b.fontSize || b.h * 0.78;
+  const rtl = ["ar", "he", "ur"].includes(target);
+  const align = b.center ? "center" : rtl ? "right" : b.align || "left";
+  const x = align === "center" ? center(b) : align === "right" ? b.x + b.w : b.x;
+  const width = Math.max(1, b.w - 2);
+  let size = b.rowSize || initial;
+  ctx.save();
+  ctx.direction = rtl ? "rtl" : "ltr";
+  ctx.textAlign = align;
+  ctx.textBaseline = "alphabetic";
+  let lines, lineH, ascent, descent;
+  // Use actual script metrics, including Thai tone marks and Arabic descenders.
+  while (true) {
+    ctx.font = fontStyle(b, size);
+    // Avoid wrapping a one-line label while only one line fits vertically.
+    const single = ctx.measureText(text).width <= width * 1.1;
+    if (!single && box.h < size * 2 && size > initial * 0.6) {
+      size = Math.max(initial * 0.6, size * 0.95);
+      continue;
+    }
+    lines = single ? [text] : wrap(ctx, text, width);
+    const metrics = lines.map(line => ctx.measureText(line));
+    ascent = Math.max(size * 0.76, ...metrics.map(m => m.actualBoundingBoxAscent || 0));
+    descent = Math.max(size * 0.2, ...metrics.map(m => m.actualBoundingBoxDescent || 0));
+    lineH = Math.max(size * 1.14, ascent + descent + 1);
+    if (lines.length && ascent + descent + (lines.length - 1) * lineH <= box.h) break;
+    if (size <= initial * 0.6) {
+      ctx.restore();
+      return false;
+    }
+    size = Math.max(initial * 0.6, size * 0.95);
   }
   if (measureOnly) {
     ctx.restore();
     return true;
   }
-  const metrics = ctx.measureText("国Ag");
-  const ascent = metrics.actualBoundingBoxAscent || size * 0.8,
-    descent = metrics.actualBoundingBoxDescent || size * 0.2;
-  const lineH = size * 1.12;
-  const top =
-    box.y +
-    Math.max(0, (box.h - (ascent + descent + (lines.length - 1) * lineH)) / 2);
+  const mid = b.rowMid ?? b.y + b.h / 2;
+  const span = (lines.length - 1) * lineH;
+  const baseline = Math.max(box.y + ascent, Math.min(
+    box.y + box.h - descent - span,
+    mid + (b.rowSize || size) * 0.29 - span / 2,
+  ));
+  ctx.beginPath();
+  ctx.rect(box.x, box.y, box.w, box.h);
+  ctx.clip();
   clearText(ctx, box, bg);
   ctx.fillStyle = b.ink || "#111";
-  ctx.direction = ["ar", "he", "ur"].includes(target) ? "rtl" : "ltr";
-  ctx.textAlign =
-    ctx.direction === "rtl" ? "right" : b.center ? "center" : "left";
-  ctx.textBaseline = "alphabetic";
   for (let i = 0; i < lines.length; i++)
-    ctx.fillText(
-      lines[i],
-      ctx.direction === "rtl"
-        ? box.x + box.w - 1
-        : b.center
-          ? box.x + box.w / 2
-          : b.x,
-      top + ascent + i * lineH,
-      box.w - 2,
-    );
+    ctx.fillText(lines[i], x, baseline + i * lineH, width);
   ctx.restore();
   return true;
 }
@@ -932,11 +983,8 @@ export async function translatePdf(
               fontSize: (q.h / 1.15) * 0.92,
             };
           }
-          b.center =
-            b.header ||
-            (!b.paragraph &&
-              b.w < c.width * 0.65 &&
-              Math.abs(b.x + b.w / 2 - c.width / 2) < c.width * 0.045);
+          b.align = alignment(b, original, c.width);
+          b.center = b.align === "center";
           b.fontSize = b.ocr
             ? b.h * 0.95
             : ((b.originalHeight || b.h) / 1.15) * 0.92;
@@ -981,6 +1029,7 @@ export async function translatePdf(
             reviewPages.add(i);
           }
         }
+        balanceRows(ctx, translated);
         // Never paint over a separate numeric cell or a protected identity.
         const guards = original.filter(
           (r) =>
