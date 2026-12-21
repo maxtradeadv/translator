@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   japanese,
+  english,
   safeTranslate,
   structure,
   mergeProse,
@@ -106,4 +107,40 @@ test("do not mistake table headers for personal data", () => {
 test("recognize equivalent dates in glossary without permitting a different date", () => {
   assert.equal(readGlossary("Pada 7 Mei 2024\t2024年5月7日に").size, 1);
   assert.throws(() => readGlossary("Pada 7 Mei 2024\t2024年5月8日に"));
+});
+test("English statement labels override uppercase protection only for known terms", async () => {
+  const run = text => safeTranslate(text, assert.fail, "id", "en");
+  assert.equal(await run("RINGKASAN  SALDO :"), "Balance Summary:");
+  assert.equal(await run("CONTOH PRIBADI"), "CONTOH PRIBADI");
+  assert.equal(await run("Program Pensiun Iuran Pasti - Syariah"), "Sharia-Compliant Defined Contribution Pension Plan");
+  assert.equal(await run("DPLK Simponi melalui"), "in DPLK Simponi with");
+  assert.equal(await run("Harga Per Unit(Rp)"), "Unit Price (Rp)");
+});
+test("English allocation keeps products and exact fractional weights", () => {
+  assert.equal(english("Simponi Likuid Syariah (50,5% Deposito Syariah dan 49,5% Obligasi Syariah)"),
+    "Simponi Likuid Syariah (50,5% Sharia Time Deposits and 49,5% Sukuk)");
+  assert.equal(english("50% Saham & 50% Lainnya"), undefined);
+});
+test("English stacked headers stay in their columns", () => {
+  const boxes = ["Tanggal", "Jenis", "Transaksi", "Transaksi"].map((text,i) =>
+    ({text, x: i%2*100, y: Math.floor(i/2)*12, w:80, h:10}));
+  const rows = structure(boxes, false, true);
+  assert.deepEqual(rows.map(r => english(r.text)), ["Transaction Date", "Transaction Type"]);
+  assert.equal(rows[0].second.x, 0);
+  assert.equal(structure(boxes, false).length, 4);
+});
+test("English dates stay intact in prose and changed amounts fail closed", async () => {
+  assert.equal(english("29 Februari 2023"), undefined);
+  assert.equal(english("29 Februari 2024"), "29 February 2024");
+  const run = fn => safeTranslate("Dibayar 7 Mei 2025 sebesar Rp1.200", fn, "id", "en");
+  assert.equal(await run(() => "Paid ZQLOCKAAQZ for ZQLOCKABQZ"), "Paid 7 May 2025 for Rp1.200");
+  await assert.rejects(run(() => "Paid ZQLOCKABQZ for ZQLOCKAAQZ"));
+  await assert.rejects(run(() => "Paid ZQLOCKAAQZ for 1200"));
+});
+test("only wide English prose can merge across dates, never amounts", () => {
+  const a = {x:0,y:0,w:750,h:12,text:"Ketentuan ini berlaku bagi peserta yang terdaftar"};
+  const b = {...a,y:14,text:"sejak tanggal 7 Mei 2025 sesuai keputusan pengurus."};
+  assert.equal(mergeProse([a,b],800,true).length,1);
+  assert.equal(mergeProse([a,b],800).length,2);
+  assert.equal(mergeProse([a,{...b,text:b.text+" Rp100"}],800,true).length,2);
 });

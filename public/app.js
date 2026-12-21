@@ -94,7 +94,7 @@ $("form").addEventListener("submit", async (e) => {
         "Excel selesai. Rumus dipertahankan.",
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=13");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
