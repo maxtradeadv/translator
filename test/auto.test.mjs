@@ -85,3 +85,27 @@ test("skip download retries for local model errors", async () => {
   await assert.rejects(downloadModel("ja-en", () => { throw Error("memory"); },
     () => {}, assert.fail), {code:"MODEL_LOAD"});
 });
+
+test("manual retry resumes the failed model after three automatic attempts", async () => {
+  let attempts = 0, prompts = 0;
+  const result = await downloadModel("ja-en", async () => {
+    if (++attempts <= 3) throw TypeError("Failed to fetch");
+    return "ready";
+  }, () => {}, () => {}, async message => {
+    prompts++;
+    assert.match(message, /Jepang → Inggris/);
+    return true;
+  });
+  assert.equal(result, "ready");
+  assert.equal(attempts, 4);
+  assert.equal(prompts, 1);
+});
+
+test("cancel stops a failed download without further attempts", async () => {
+  let attempts = 0;
+  await assert.rejects(downloadModel("ja-en", async () => {
+    attempts++;
+    throw TypeError("Failed to fetch");
+  }, () => {}, () => {}, async () => false), /dibatalkan/);
+  assert.equal(attempts, 3);
+});

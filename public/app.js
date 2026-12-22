@@ -39,6 +39,50 @@ checkout
   .catch(() =>
     status("Pesanan lama tidak dapat dimuat."),
   );
+function retryDownload(message) {
+  status(message);
+  $("retryPanel").hidden = false;
+  $("retry").focus();
+  return new Promise(resolve => {
+    const finish = retry => {
+      $("retryPanel").hidden = true;
+      $("retry").onclick = $("stop").onclick = null;
+      resolve(retry);
+    };
+    $("retry").onclick = () => finish(true);
+    $("stop").onclick = () => finish(false);
+  });
+}
+
+function beginSession() {
+  let active = true, lock, pending = false;
+  async function keepAwake() {
+    if (!active || document.hidden || pending || !navigator.wakeLock || (lock && !lock.released)) return;
+    pending = true;
+    try {
+      const next = await navigator.wakeLock.request("screen");
+      if (active && !document.hidden) lock = next;
+      else await next.release();
+    } catch {
+      // Screen wake lock is optional and may be denied in battery saver mode.
+    } finally {
+      pending = false;
+    }
+  }
+  document.addEventListener("visibilitychange", keepAwake);
+  keepAwake();
+  $("go").textContent = "Sedang memproses…";
+  const controls = $("form").querySelectorAll("input, select, button");
+  for (const control of controls) control.disabled = true;
+  return () => {
+    active = false;
+    document.removeEventListener("visibilitychange", keepAwake);
+    lock?.release().catch(() => {});
+    $("go").textContent = "Terjemahkan";
+    for (const control of controls) control.disabled = false;
+  };
+}
+
 $("file").addEventListener("change", () => {
   $("ocr").closest("label").hidden = /[.]xlsx$/i.test($("file").files[0]?.name || "");
 });
@@ -60,7 +104,7 @@ $("form").addEventListener("submit", async (e) => {
     status("Format belum didukung.");
     return;
   }
-  $("go").disabled = true;
+  const endSession = beginSession();
   if (downloadUrl) URL.revokeObjectURL(downloadUrl);
   $("result").replaceChildren();
   $("progress").value = 0;
@@ -68,8 +112,8 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.5");
-    engine = await createTranslator(source, target, status);
+      await import("/local.mjs?v=14.6");
+    engine = await createTranslator(source, target, status, undefined, retryDownload);
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
       let changed = false;
@@ -97,7 +141,7 @@ $("form").addEventListener("submit", async (e) => {
         "Excel selesai. Rumus dipertahankan.",
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.5");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.6");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
@@ -141,8 +185,8 @@ $("form").addEventListener("submit", async (e) => {
   } catch (err) {
     status(err.message || String(err));
   } finally {
+    endSession();
     await engine?.close?.();
-    $("go").disabled = false;
   }
 });
 if ("serviceWorker" in navigator)

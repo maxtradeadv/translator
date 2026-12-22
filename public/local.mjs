@@ -6,10 +6,10 @@ function routeFor(source, target) {
     : [source + "-en", "en-" + target];
 }
 
-export async function createTranslator(source, target, status, loadOpus = openOpus) {
+export async function createTranslator(source, target, status, loadOpus = openOpus, retryDownload) {
   const native = [];
   let fallback;
-  const useOpus = () => fallback ??= loadOpus(source, target, status);
+  const useOpus = () => fallback ??= loadOpus(source, target, status, retryDownload);
   const release = () => native.splice(0).forEach(model => model.destroy());
   if (globalThis.Translator) {
     const routes = [[[source, target]]];
@@ -63,7 +63,7 @@ export async function createTranslator(source, target, status, loadOpus = openOp
 }
 
 export async function downloadModel(pair, pipeline, status, wait = ms =>
-  new Promise(resolve => setTimeout(resolve, ms))) {
+  new Promise(resolve => setTimeout(resolve, ms)), retryDownload) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     status("Menyiapkan data bahasa " + pair + " · percobaan " + attempt + "/3");
     try {
@@ -82,15 +82,25 @@ export async function downloadModel(pair, pipeline, status, wait = ms =>
         await wait(attempt * 1500);
         continue;
       }
+      if (network && retryDownload) {
+        const label = pair === "ja-en" ? "Jepang → Inggris (ja-en)" : pair;
+        const retry = await retryDownload("Data bahasa " + label +
+          " belum berhasil diunduh setelah 3 percobaan.");
+        if (retry) {
+          attempt = 0;
+          continue;
+        }
+        throw Object.assign(new Error("Proses dibatalkan. File tetap di perangkat Anda."), { code: "MODEL_LOAD" });
+      }
       const message = network
-        ? "Unduhan data bahasa " + pair + " gagal setelah 3 percobaan. Coba jaringan lain lalu tekan Terjemahkan lagi."
+        ? "Unduhan data bahasa " + pair + " gagal setelah 3 percobaan. Jika diizinkan, coba hotspot HP lalu tekan Terjemahkan lagi."
         : "Data bahasa " + pair + " gagal dimuat. Coba Chrome terbaru di komputer dan periksa ruang penyimpanan.";
       throw Object.assign(new Error(message, { cause }), { code: "MODEL_LOAD" });
     }
   }
 }
 
-async function openOpus(source, target, status) {
+async function openOpus(source, target, status, retryDownload) {
   const route = routeFor(source, target);
   if (route.some(pair => !modelPairs.has(pair)))
     throw Error("Pasangan bahasa ini belum didukung di browser Anda. Pilih bahasa Indonesia, Inggris, atau Jepang.");
@@ -109,7 +119,7 @@ async function openOpus(source, target, status) {
     for (const model of models) await model.dispose();
   }
   try {
-    for (const pair of route) models.push(await downloadModel(pair, pipeline, status));
+    for (const pair of route) models.push(await downloadModel(pair, pipeline, status, undefined, retryDownload));
   } catch (error) {
     await close();
     throw error;
