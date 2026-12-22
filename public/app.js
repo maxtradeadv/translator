@@ -68,7 +68,7 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.4");
+      await import("/local.mjs?v=14.5");
     engine = await createTranslator(source, target, status);
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
@@ -97,7 +97,7 @@ $("form").addEventListener("submit", async (e) => {
         "Excel selesai. Rumus dipertahankan.",
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.4");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.5");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,

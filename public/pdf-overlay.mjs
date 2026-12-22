@@ -224,9 +224,11 @@ function cleanBox(ctx, b, regions, canvas) {
 }
 function profile(ctx, b) {
   const d = ctx.getImageData(b.x, b.y, b.w, b.h).data;
+  let paper = 0;
   const hist = new Map(),
     samples = new Map();
   for (let i = 0; i < d.length; i += 16) {
+    if (Math.min(d[i], d[i+1], d[i+2]) >= 225) paper++;
     const k = [d[i], d[i + 1], d[i + 2]]
       .map((v) => Math.min(255, Math.round(v / 24) * 24))
       .join(",");
@@ -243,6 +245,7 @@ function profile(ctx, b) {
   const ink = sorted.find(([k, n]) => dist(k) > 105 && n > 2);
   return {
     bg: "rgb(" + (samples.get(sorted[0]?.[0]) || bg).join(",") + ")",
+    paper: paper / Math.ceil(d.length / 16),
     uniform: (sorted[0]?.[1] || 0) / (d.length / 16),
     ink: ink
       ? "rgb(" + (samples.get(ink[0]) || ink[0].split(",")).join(",") + ")"
@@ -700,7 +703,7 @@ export async function safeTranslate(
   const locked = [];
   // Keep full dates together so the model cannot change the month.
   const mask =
-    /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:PT\.?\s+Bank Negara Indonesia(?:\s+\(Persero\))?(?:\s+Tbk)?|Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\bRp\.?\s*[+−-]?\d+(?:[.,]\d+)*%?|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
+    /[①-⑳]|(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:PT\.?\s+Bank Negara Indonesia(?:\s+\(Persero\))?(?:\s+Tbk)?|Simponi (?:Likuid|Moderat|Berimbang|Progresif)(?: Plus| Syariah)?|Wakalah Bil Ujrah|wondr by BNI|DPLK BNI|BNI)\b|\bRp\.?\s*[+−-]?\d+(?:[.,]\d+)*%?|\b(?=[a-z\d._/-]*\d)(?=[a-z\d._/-]*[a-z])[a-z\d._/-]+\b|[+−-]?\d+(?:[.,:/-]\d+)*%?/gi;
   const pattern = source === "id" ? new RegExp(fullDate.source + "|" + mask.source, "gi") : mask;
   const compact = text.replace(pattern,
     (v) => {
@@ -817,6 +820,72 @@ export function structure(regions, ja, en = false) {
   }
   return out;
 }
+function intersects(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w &&
+    a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+export function ocrLines(lines, canvas, scale, source) {
+  const boxes = [];
+  for (const { text, bbox, confidence } of lines) {
+    if (!text?.trim() || !bbox || !(confidence >= 65)) continue;
+    const b = bounds(bbox.x0 / scale, bbox.y0 / scale,
+      (bbox.x1 - bbox.x0) / scale, (bbox.y1 - bbox.y0) / scale, canvas);
+    if (b.w <= 1 || b.h <= 1 || b.h >= canvas.height * 0.1) continue;
+    const clean = text.trim();
+    boxes.push({ ...b, ocr: true, confidence,
+      text: ["ja", "zh", "zh-TW"].includes(source)
+        ? clean.replace(/([\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}ー])\s+(?=[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}ー])/gu, "$1")
+        : clean });
+  }
+  return boxes;
+}
+
+// Prefer two distinct labels over one line drawn across a column gap.
+export function mergeOCR(normal, sparse) {
+  const selected = [];
+  for (const line of normal) {
+    const matches = sparse.filter(b => intersects(line, b));
+    const split = matches.some(a => matches.some(b =>
+      a.x + a.w + line.h < b.x && Math.abs(a.y - b.y) < line.h * 0.5));
+    const numbers = matches.slice().sort((a,b) => a.x - b.x).map(b => b.text).join(" ");
+    if (numeric(line.text) === numeric(numbers) &&
+        line.text.match(/[①-⑳]/g)?.join("") === numbers.match(/[①-⑳]/g)?.join("") &&
+        (split || (matches.length === 1 && matches[0].confidence > line.confidence &&
+        matches[0].w >= line.w * 0.9 && matches[0].w <= line.w * 1.1))) continue;
+    selected.push(line);
+  }
+  for (const line of sparse)
+    if (!selected.some(b => intersects(line, b))) selected.push(line);
+  return selected;
+}
+
+async function readImage(worker, image, source, enhanced, status, review) {
+  const read = async (input, mode, scale) => {
+    const { data } = await worker.recognize(input, { tessedit_pageseg_mode: mode });
+    const lines = data.lines || [];
+    if (lines.some(l => l.confidence < 65 && /\p{L}/u.test(l.text))) review();
+    return ocrLines(lines, image, scale, source);
+  };
+  const normal = await read(image, "3", 1);
+  if (!enhanced) return normal;
+  status("OCR lanjutan · Membaca label kecil dan kolom terpisah…");
+  const zoom = document.createElement("canvas");
+  const scale = Math.min(2, 4200 / Math.max(image.width, image.height),
+    Math.sqrt(10000000 / (image.width * image.height)));
+  zoom.width = Math.round(image.width * scale);
+  zoom.height = Math.round(image.height * scale);
+  try {
+    const ctx = zoom.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.filter = "grayscale(1) contrast(125%)";
+    ctx.drawImage(image, 0, 0, zoom.width, zoom.height);
+    return mergeOCR(normal, await read(zoom, "11", scale));
+  } finally {
+    zoom.width = zoom.height = 0;
+  }
+}
+
 export async function translatePdf(
   buffer,
   translate,
@@ -911,41 +980,19 @@ export async function translatePdf(
             for (const b of regions)
               mask.fillRect(b.x - 3, b.y - 3, b.w + 6, b.h + 6);
           }
-          const data = (await ocr.recognize(image)).data;
-          const scanned = (data.lines || [])
-            .filter((l) => l.text.trim() && l.confidence >= 65)
-            .map((l) => ({
-              ...bounds(
-                l.bbox.x0,
-                l.bbox.y0,
-                l.bbox.x1 - l.bbox.x0,
-                l.bbox.y1 - l.bbox.y0,
-                c,
-              ),
-              text: l.text,
-              ocr: true,
-            }))
-            .filter(
-              (b) =>
-                b.w > 1 &&
-                b.h > 1 &&
-                b.h < c.height * 0.1 &&
-                profile(ctx, b).uniform > 0.6,
-            );
-          if (scan) regions = scanned;
-          else
-            regions.push(
-              ...scanned.filter(
-                (b) =>
-                  !regions.some(
-                    (r) =>
-                      r.x < b.x + b.w &&
-                      r.x + r.w > b.x &&
-                      r.y < b.y + b.h &&
-                      r.y + r.h > b.y,
-                  ),
-              ),
-            );
+          const scanned = await readImage(ocr, image, source, mixedOCR, status,
+            () => reviewPages.add(i));
+          for (const b of scanned) {
+            if (regions.some(r => intersects(r, b))) continue;
+            const sample = profile(ctx, b);
+            // Dense lettering on white paper has many anti-aliased edge pixels.
+            if (sample.uniform <= 0.6 && !(mixedOCR && b.confidence >= 85 &&
+                sample.paper >= 0.5 && sample.uniform >= 0.42)) {
+              reviewPages.add(i);
+              continue;
+            }
+            regions.push(b);
+          }
         }
         const ja = source === "id" && target === "ja";
         const en = source === "id" && target === "en";
@@ -989,7 +1036,7 @@ export async function translatePdf(
           b.fontSize = b.ocr
             ? b.h * 0.95
             : ((b.originalHeight || b.h) / 1.15) * 0.92;
-          if (b.ocr && p.uniform < 0.6) continue;
+
           status(
             "Halaman " +
               i +
