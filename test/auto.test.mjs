@@ -147,3 +147,13 @@ test("missing model files are reported without suggesting another network", asyn
     throw Error("Could not locate file: https://huggingface.co/Xenova/opus-mt-ja-en/resolve/main/config.json");
   }, () => {}, assert.fail), /ja-en .*config.json .*404/);
 });
+
+test("language check stops on first failure and reports incomplete OPUS files", async () => {
+  let calls = 0;
+  await assert.rejects(downloadModel("ja-en", async (_, id, options) => {
+    calls++;
+    options.progress_callback({status:"initiate",file:"encoder.onnx"});
+    throw TypeError("Failed to fetch");
+  }, () => {}, assert.fail, undefined, false, true), /Belum selesai: encoder.onnx/);
+  assert.equal(calls, 1);
+});

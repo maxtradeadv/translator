@@ -40,9 +40,10 @@ checkout
     status("Pesanan lama tidak dapat dimuat."),
   );
 function retryDownload(message) {
-  status(message);
+  status("Unduhan dijeda.");
+  $("retryDetail").textContent = message;
   $("retryPanel").hidden = false;
-  $("retry").focus();
+  $("retryDetail").focus();
   return new Promise(resolve => {
     const finish = retry => {
       $("retryPanel").hidden = true;
@@ -95,9 +96,8 @@ $("checkEngine").addEventListener("click", async () => {
     : "API penerjemah browser tidak tersedia. Aplikasi memakai OPUS.";
   let engine;
   try {
-    const { createTranslator } = await import("/local.mjs?v=14.7");
-    engine = await createTranslator(source, target, status, undefined,
-      message => retryDownload(nativeInfo + "\n" + message));
+    const { createTranslator } = await import("/local.mjs?v=14.8");
+    engine = await createTranslator(source, target, status);
     const sample = { ja:"おはようございます。", en:"Good morning.", id:"Selamat pagi.",
       zh:"早上好。", "zh-TW":"早安。", ko:"좋은 아침입니다.", de:"Guten Morgen.",
       ar:"صباح الخير", ru:"Доброе утро.", th:"สวัสดีตอนเช้า", vi:"Chào buổi sáng.",
@@ -107,9 +107,10 @@ $("checkEngine").addEventListener("click", async () => {
       ? "Uji berhasil. " + sample + " → " + result
       : "Mesin aktif, tetapi kalimat uji tidak berubah."));
   } catch (err) {
-    status(nativeInfo + "\n" + err.message);
+    status("Uji gagal · " + nativeInfo + "\n" + err.message);
   } finally {
     finish();
+    $("status").scrollIntoView({block:"nearest"});
     await engine?.close?.();
   }
 });
@@ -140,7 +141,7 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.7");
+      await import("/local.mjs?v=14.8");
     engine = await createTranslator(source, target, status, undefined, retryDownload);
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
@@ -169,7 +170,7 @@ $("form").addEventListener("submit", async (e) => {
         "Excel selesai. Rumus dipertahankan.",
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.7");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.8");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,

@@ -102,17 +102,24 @@ export async function prepareFiles(pair, status, storage = globalThis.caches, re
         {code:"MODEL_LOAD", file, http:response?.status});
     }
   }
+  return true;
 }
 
 export async function downloadModel(pair, pipeline, status, wait = ms =>
-  new Promise(resolve => setTimeout(resolve, ms)), retryDownload, serial = false) {
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    status("Menyiapkan data bahasa " + pair + " · percobaan " + attempt + "/3");
+  new Promise(resolve => setTimeout(resolve, ms)), retryDownload, serial = false, checkOnly = false) {
+  const limit = checkOnly ? 1 : 3;
+  for (let attempt = 1; attempt <= limit; attempt++) {
+    const pending = new Set();
+    let prepared = false;
+    status("Menyiapkan data bahasa " + pair + " · percobaan " + attempt + "/" + limit);
     try {
-      if (serial && attempt > 1) await prepareFiles(pair, status);
+      if (serial && (checkOnly || attempt > 1))
+        prepared = await prepareFiles(pair, status);
       return await pipeline("translation", modelIds[pair], {
         quantized: true,
         progress_callback(p) {
+          if (p.file && p.status === "initiate") pending.add(p.file);
+          if (p.status === "done") pending.delete(p.file);
           if (p.status === "progress" && Number.isFinite(p.progress))
             status("Data bahasa " + pair + " · " + (p.file || "model") +
               " · " + Math.round(p.progress) + "%");
@@ -126,7 +133,13 @@ export async function downloadModel(pair, pipeline, status, wait = ms =>
         throw Object.assign(new Error(pair + " · " + file + " · " + reason), { code: "MODEL_LOAD" });
       }
       const network = (cause.file && !cause.http) || /fetch|network|load failed|timeout|connection|429|50[0234]/i.test(cause.message);
-      if (network && attempt < 3) {
+      const detail = cause.file ? cause.message : pair + " · " +
+        (prepared ? "File model tersedia di cache. Gagal memulai mesin OPUS." :
+          "OPUS gagal dimuat. Browser tidak melaporkan file penyebabnya.") +
+        (pending.size ? "\nBelum selesai: " + [...pending].join(", ") : "");
+      if (network && checkOnly)
+        throw Object.assign(new Error(detail, { cause }), { code: "MODEL_LOAD" });
+      if (network && attempt < limit) {
         status("Unduhan terputus. Mencoba lagi…");
         await wait(attempt * 1500);
         continue;
@@ -135,7 +148,7 @@ export async function downloadModel(pair, pipeline, status, wait = ms =>
         const label = pair === "ja-en" ? "Jepang → Inggris (ja-en)" : pair;
         const retry = await retryDownload("Data bahasa " + label +
           " belum berhasil diunduh setelah 3 percobaan." +
-          (cause.file ? "\n" + cause.message : ""));
+          "\n" + detail);
         if (retry) {
           attempt = 0;
           continue;
@@ -170,7 +183,7 @@ async function openOpus(source, target, status, retryDownload) {
     for (const model of models) await model.dispose();
   }
   try {
-    for (const pair of route) models.push(await downloadModel(pair, pipeline, status, undefined, retryDownload, true));
+    for (const pair of route) models.push(await downloadModel(pair, pipeline, status, undefined, retryDownload, true, !retryDownload));
   } catch (error) {
     await close();
     throw error;
