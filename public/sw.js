@@ -1,4 +1,4 @@
-const CACHE = "translator-v14.9";
+const CACHE = "translator-v14.10";
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches
@@ -6,10 +6,10 @@ self.addEventListener("install", (e) =>
       .then((c) =>
         c.addAll([
           "/",
-          "/app.js?v=14.9",
+          "/app.js?v=14.10",
           "/checkout.mjs?v=13",
-          "/local.mjs?v=14.9",
-          "/pdf-overlay.mjs?v=14.9",
+          "/local.mjs?v=14.10",
+          "/pdf-overlay.mjs?v=14.10",
           "/manifest.json",
           "/icon.svg",
         ]),

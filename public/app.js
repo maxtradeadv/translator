@@ -10,7 +10,7 @@ async function configure() {
   freeDownloads = config.freeDownloads;
   $("trial").hidden = !freeDownloads;
   $("pricing").hidden = $("payment").hidden = freeDownloads;
-  $("go").disabled = $("checkEngine").disabled = false;
+  $("go").disabled = false;
   status("Siap. Pilih dokumen dan bahasa.");
 }
 configure().catch(() => status("Gagal memuat pengaturan. Muat ulang halaman."));
@@ -87,49 +87,6 @@ function beginSession() {
 $("file").addEventListener("change", () => {
   $("ocr").closest("label").hidden = /[.]xlsx$/i.test($("file").files[0]?.name || "");
 });
-// Keep only a verified engine for the next job. Never cache document input.
-let prepared;
-async function releasePrepared() {
-  const previous = prepared;
-  prepared = undefined;
-  await previous?.engine.close();
-}
-for (const field of ["source", "lang"])
-  $(field).addEventListener("change", releasePrepared);
-
-$("checkEngine").addEventListener("click", async () => {
-  const source = $("source").value, target = $("lang").value;
-  if (source === target) return status("Pilih bahasa tujuan berbeda.");
-  const finish = beginSession();
-  const nativeInfo = globalThis.Translator
-    ? "API penerjemah browser tersedia."
-    : "API penerjemah browser tidak tersedia. Aplikasi memakai OPUS.";
-  let engine;
-  try {
-    await releasePrepared();
-    const { createTranslator } = await import("/local.mjs?v=14.9");
-    engine = await createTranslator(source, target, status);
-    const sample = { ja:"おはようございます。", en:"Good morning.", id:"Selamat pagi.",
-      zh:"早上好。", "zh-TW":"早安。", ko:"좋은 아침입니다.", de:"Guten Morgen.",
-      ar:"صباح الخير", ru:"Доброе утро.", th:"สวัสดีตอนเช้า", vi:"Chào buổi sáng.",
-      fr:"Bonjour.", es:"Buenos días." }[source];
-    const result = (await engine.translate(sample)).trim();
-    if (result && result !== sample) {
-      prepared = {source, target, engine};
-      engine = undefined;
-    }
-    status(nativeInfo + "\n" + (prepared
-      ? "Uji berhasil. " + sample + " → " + result + "\nMesin siap untuk dokumen berikutnya di tab ini."
-      : "Mesin aktif, tetapi kalimat uji tidak berubah."));
-  } catch (err) {
-    status("Uji gagal · " + nativeInfo + "\n" + err.message);
-  } finally {
-    finish();
-    $("status").scrollIntoView({block:"nearest"});
-    await engine?.close?.();
-  }
-});
-
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const file = $("file").files[0],
@@ -156,14 +113,15 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.9");
-    if (prepared?.source === source && prepared.target === target) {
-      engine = prepared.engine;
-      prepared = undefined;
-      status("Menggunakan penerjemah yang sudah diuji…");
-    } else {
-      await releasePrepared();
-      engine = await createTranslator(source, target, status, undefined, retryDownload);
+      await import("/local.mjs?v=14.10");
+    engine = await createTranslator(source, target, status, undefined, retryDownload);
+    // Prime the same Japanese → Indonesian engine before processing PDF fragments.
+    if (source === "ja" && target === "id") {
+      try {
+        await engine.translate("おはようございます。");
+      } catch (error) {
+        if (error.code === "MODEL_LOAD") throw error;
+      }
     }
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
@@ -200,7 +158,7 @@ $("form").addEventListener("submit", async (e) => {
           (skipped ? " Periksa " + skipped + " bagian teks yang gagal diterjemahkan." : ""),
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.9");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.10");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
