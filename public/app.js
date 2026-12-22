@@ -113,7 +113,7 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.10");
+      await import("/local.mjs?v=14.11");
     engine = await createTranslator(source, target, status, undefined, retryDownload);
     // Prime the same Japanese → Indonesian engine before processing PDF fragments.
     if (source === "ja" && target === "id") {
@@ -158,7 +158,7 @@ $("form").addEventListener("submit", async (e) => {
           (skipped ? " Periksa " + skipped + " bagian teks yang gagal diterjemahkan." : ""),
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.10");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.11");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
