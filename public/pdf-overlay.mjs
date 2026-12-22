@@ -749,6 +749,7 @@ export async function safeTranslate(
     }
     output = validate(result);
   } catch (error) {
+    if (error.code === "MODEL_LOAD") throw error;
     if (!canRetry) throw error;
     const retry = await retryParts(masked, translate);
     if (retry === masked.trim()) return text;
@@ -1007,6 +1008,7 @@ export async function translatePdf(
                 custom.get(phraseKey(b.text)) ??
                 (await safeTranslate(b.text, translate, source, target, b.age));
             } catch (e) {
+              if (e.code === "MODEL_LOAD") throw e;
               s = null;
             }
             cache.set(key, s);

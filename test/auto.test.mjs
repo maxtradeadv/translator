@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createTranslator } from "../public/local.mjs";
+import { createTranslator, downloadModel } from "../public/local.mjs";
 for (const mode of [
   "available",
   "unavailable",
@@ -50,3 +50,38 @@ for (const mode of [
     assert.equal(closed, mode === "translation error" ? 2 : 1);
   });
 }
+
+test("Japanese to Indonesian can use two browser models before OPUS", async t => {
+  const closed = [];
+  globalThis.Translator = {
+    availability: async ({sourceLanguage: a, targetLanguage: b}) =>
+      a === "ja" && b === "id" ? "unavailable" : "available",
+    create: async ({targetLanguage}) => ({
+      translate: async s => s + "-" + targetLanguage,
+      destroy: () => closed.push(targetLanguage),
+    }),
+  };
+  t.after(() => delete globalThis.Translator);
+  const engine = await createTranslator("ja", "id", () => {}, assert.fail);
+  assert.equal(await engine.translate("text"), "text-en-id");
+  await engine.close();
+  assert.deepEqual(closed, ["en", "id"]);
+});
+
+test("retry transient OPUS failures and stop after three attempts", async () => {
+  let calls = 0;
+  const load = async () => {
+    if (++calls !== 3) throw TypeError("Failed to fetch");
+    return "ready";
+  };
+  const delays = [];
+  assert.equal(await downloadModel("ja-en", load, () => {}, n => delays.push(n)), "ready");
+  assert.deepEqual(delays, [1500, 3000]);
+  await assert.rejects(downloadModel("ja-en", load, () => {}, () => {}), {code:"MODEL_LOAD"});
+  assert.equal(calls, 6);
+});
+
+test("skip download retries for local model errors", async () => {
+  await assert.rejects(downloadModel("ja-en", () => { throw Error("memory"); },
+    () => {}, assert.fail), {code:"MODEL_LOAD"});
+});
