@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createTranslator, downloadModel } from "../public/local.mjs";
+import { createTranslator, downloadModel, prepareFiles } from "../public/local.mjs";
 for (const mode of [
   "available",
   "unavailable",
@@ -108,4 +108,42 @@ test("cancel stops a failed download without further attempts", async () => {
     throw TypeError("Failed to fetch");
   }, () => {}, () => {}, async () => false), /dibatalkan/);
   assert.equal(attempts, 3);
+});
+
+test("reuse browser ja-en even when en-id needs OPUS", async t => {
+  globalThis.Translator = {
+    availability: async step => step.targetLanguage === "en" ? "available" : "unavailable",
+    create: async () => ({translate: async () => "morning", destroy() {}}),
+  };
+  t.after(() => delete globalThis.Translator);
+  const engine = await createTranslator("ja", "id", () => {}, async (a,b) => {
+    assert.equal(a + "-" + b, "en-id");
+    return {translate: async s => s === "morning" ? "pagi" : "", close() {}};
+  });
+  assert.equal(await engine.translate("朝"), "pagi");
+  await engine.close();
+});
+
+test("serial model download continues at the missing file and reports HTTP status", async () => {
+  const saved = new Map();
+  const storage = {open: async () => ({
+    match: async url => saved.get(url), put: async (url,r) => saved.set(url,r),
+  })};
+  const urls = [];
+  const request = async url => {
+    urls.push(url);
+    return new Response("test", {status: urls.length === 5 ? 403 : 200});
+  };
+  await assert.rejects(prepareFiles("ja-en", () => {}, storage, request),
+    /ja-en .*encoder_model_quantized.onnx .*HTTP 403/);
+  await prepareFiles("ja-en", () => {}, storage, request);
+  assert.equal(saved.size, 6);
+  assert.equal(urls.length, 7);
+  assert.equal(urls[4], urls[5]);
+});
+
+test("missing model files are reported without suggesting another network", async () => {
+  await assert.rejects(downloadModel("ja-en", async () => {
+    throw Error("Could not locate file: https://huggingface.co/Xenova/opus-mt-ja-en/resolve/main/config.json");
+  }, () => {}, assert.fail), /ja-en .*config.json .*404/);
 });

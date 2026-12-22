@@ -7,66 +7,109 @@ function routeFor(source, target) {
 }
 
 export async function createTranslator(source, target, status, loadOpus = openOpus, retryDownload) {
-  const native = [];
-  let fallback;
-  const useOpus = () => fallback ??= loadOpus(source, target, status, retryDownload);
-  const release = () => native.splice(0).forEach(model => model.destroy());
-  if (globalThis.Translator) {
-    const routes = [[[source, target]]];
-    if (source !== "en" && target !== "en")
-      routes.push([[source, "en"], ["en", target]]);
-    for (const route of routes) {
-      try {
-        const steps = route.map(([sourceLanguage, targetLanguage]) =>
-          ({ sourceLanguage, targetLanguage }));
-        const states = await Promise.all(steps.map(step => Translator.availability(step)));
-        if (states.includes("unavailable")) continue;
-        for (const step of steps) {
-          const label = step.sourceLanguage + " → " + step.targetLanguage;
-          status("Menyiapkan penerjemah browser " + label + "…");
-          native.push(await Translator.create({
-            ...step, signal: AbortSignal.timeout(120000),
-            monitor(m) {
-              m.addEventListener("downloadprogress", e =>
-                status("Penerjemah " + label + " · " + Math.round(e.loaded * 100) + "%"));
-            },
-          }));
-        }
-        break;
-      } catch {
-        release();
-      }
+  const open = (a,b) => loadOpus(a,b,status,retryDownload);
+  async function native(a,b) {
+    if (!globalThis.Translator) return null;
+    const step = {sourceLanguage:a, targetLanguage:b};
+    try {
+      if (await Translator.availability(step) === "unavailable") return null;
+      const label = a + " → " + b;
+      status("Menyiapkan penerjemah browser " + label + "…");
+      return await Translator.create({
+        ...step, signal: AbortSignal.timeout(120000),
+        monitor(m) {
+          m.addEventListener("downloadprogress", e =>
+            status("Penerjemah " + label + " · " + Math.round(e.loaded * 100) + "%"));
+        },
+      });
+    } catch {
+      return null;
     }
   }
-  if (!native.length) return useOpus();
-  return {
-    async translate(text) {
-      if (native.length) {
-        try {
-          let result = text;
-          for (const model of native) {
-            result = await model.translate(result, { signal: AbortSignal.timeout(30000) });
-            if (!result?.trim()) throw Error("Terjemahan kosong");
+  // Keep a working browser stage even if the other language needs OPUS.
+  async function stage(a,b,model) {
+    if (!model) return open(a,b);
+    let fallback;
+    return {
+      async translate(text) {
+        if (model) {
+          try {
+            const result = await model.translate(text, {signal:AbortSignal.timeout(30000)});
+            if (result?.trim()) return result;
+          } catch {
+            // Retry only this stage with its original input.
           }
-          return result;
-        } catch {
-          release();
+          model.destroy();
+          model = null;
         }
-      }
-      return (await useOpus()).translate(text);
-    },
-    async close() {
-      release();
-      if (fallback) await (await fallback.catch(() => null))?.close?.();
-    },
+        fallback ??= open(a,b);
+        return (await fallback).translate(text);
+      },
+      async close() {
+        model?.destroy();
+        if (fallback) await (await fallback.catch(() => null))?.close?.();
+      },
+    };
+  }
+  const direct = await native(source,target);
+  if (direct || source === "en" || target === "en" || !globalThis.Translator)
+    return stage(source,target,direct);
+  const first = await native(source,"en");
+  const second = await native("en",target);
+  let left, right;
+  try {
+    left = await stage(source,"en",first);
+    right = await stage("en",target,second);
+  } catch (error) {
+    await left?.close();
+    second?.destroy();
+    throw error;
+  }
+  return {
+    async translate(text) { return right.translate(await left.translate(text)); },
+    async close() { await Promise.all([left.close(), right.close()]); },
   };
 }
 
+// Transformers.js 2.17.2 uses these URL keys in its browser cache.
+// Fetch one file at a time when parallel downloads have failed.
+export async function prepareFiles(pair, status, storage = globalThis.caches, request = fetch) {
+  if (!modelPairs.has(pair) || !storage) return;
+  let cache;
+  try { cache = await storage.open("transformers-cache"); }
+  catch { return; }
+  const files = ["config.json", "tokenizer_config.json", "tokenizer.json",
+    "generation_config.json", "onnx/encoder_model_quantized.onnx",
+    "onnx/decoder_model_merged_quantized.onnx"];
+  for (const file of files) {
+    const url = "https://huggingface.co/" + modelIds[pair] + "/resolve/main/" + file;
+    if (await cache.match(url)) continue;
+    status("Menyiapkan " + pair + " · " + file + " (" + (files.indexOf(file)+1) + "/6)");
+    let response;
+    try {
+      response = await request(url, {credentials:"omit", signal:AbortSignal.timeout(180000)});
+      if (response.status === 404 && file === "generation_config.json") continue;
+      if (response.status !== 200) throw Error("HTTP " + response.status);
+      if (response.headers.get("content-type")?.includes("text/html"))
+        throw Error("Respons HTML");
+      await cache.put(url, response);
+    } catch (cause) {
+      if (cause.name === "QuotaExceededError") return;
+      const detail = response && !response.ok ? "HTTP " + response.status :
+        cause.name === "TimeoutError" ? "waktu habis" :
+        response ? "gagal menyimpan data lokal" : "tidak ada respons yang bisa dibaca browser";
+      throw Object.assign(new Error(pair + " · " + file + " · " + detail, {cause}),
+        {code:"MODEL_LOAD", file, http:response?.status});
+    }
+  }
+}
+
 export async function downloadModel(pair, pipeline, status, wait = ms =>
-  new Promise(resolve => setTimeout(resolve, ms)), retryDownload) {
+  new Promise(resolve => setTimeout(resolve, ms)), retryDownload, serial = false) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     status("Menyiapkan data bahasa " + pair + " · percobaan " + attempt + "/3");
     try {
+      if (serial && attempt > 1) await prepareFiles(pair, status);
       return await pipeline("translation", modelIds[pair], {
         quantized: true,
         progress_callback(p) {
@@ -76,7 +119,13 @@ export async function downloadModel(pair, pipeline, status, wait = ms =>
         },
       });
     } catch (cause) {
-      const network = /fetch|network|load failed|timeout|connection|429|50[0234]/i.test(cause.message);
+      const missing = /Could not locate file|Forbidden access to file|Unauthorized access to file/.exec(cause.message);
+      if (missing) {
+        const file = cause.message.match(/\/resolve\/main\/([a-zA-Z0-9_./-]+)/)?.[1] || "model";
+        const reason = missing[0].startsWith("Could") ? "Berkas tidak ditemukan (404)" : "Akses ditolak";
+        throw Object.assign(new Error(pair + " · " + file + " · " + reason), { code: "MODEL_LOAD" });
+      }
+      const network = (cause.file && !cause.http) || /fetch|network|load failed|timeout|connection|429|50[0234]/i.test(cause.message);
       if (network && attempt < 3) {
         status("Unduhan terputus. Mencoba lagi…");
         await wait(attempt * 1500);
@@ -85,13 +134,15 @@ export async function downloadModel(pair, pipeline, status, wait = ms =>
       if (network && retryDownload) {
         const label = pair === "ja-en" ? "Jepang → Inggris (ja-en)" : pair;
         const retry = await retryDownload("Data bahasa " + label +
-          " belum berhasil diunduh setelah 3 percobaan.");
+          " belum berhasil diunduh setelah 3 percobaan." +
+          (cause.file ? "\n" + cause.message : ""));
         if (retry) {
           attempt = 0;
           continue;
         }
         throw Object.assign(new Error("Proses dibatalkan. File tetap di perangkat Anda."), { code: "MODEL_LOAD" });
       }
+      if (cause.file) throw cause;
       const message = network
         ? "Unduhan data bahasa " + pair + " gagal setelah 3 percobaan. Jika diizinkan, coba hotspot HP lalu tekan Terjemahkan lagi."
         : "Data bahasa " + pair + " gagal dimuat. Coba Chrome terbaru di komputer dan periksa ruang penyimpanan.";
@@ -119,7 +170,7 @@ async function openOpus(source, target, status, retryDownload) {
     for (const model of models) await model.dispose();
   }
   try {
-    for (const pair of route) models.push(await downloadModel(pair, pipeline, status, undefined, retryDownload));
+    for (const pair of route) models.push(await downloadModel(pair, pipeline, status, undefined, retryDownload, true));
   } catch (error) {
     await close();
     throw error;

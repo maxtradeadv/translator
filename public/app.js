@@ -10,7 +10,7 @@ async function configure() {
   freeDownloads = config.freeDownloads;
   $("trial").hidden = !freeDownloads;
   $("pricing").hidden = $("payment").hidden = freeDownloads;
-  $("go").disabled = false;
+  $("go").disabled = $("checkEngine").disabled = false;
   status("Siap. Pilih dokumen dan bahasa.");
 }
 configure().catch(() => status("Gagal memuat pengaturan. Muat ulang halaman."));
@@ -86,6 +86,34 @@ function beginSession() {
 $("file").addEventListener("change", () => {
   $("ocr").closest("label").hidden = /[.]xlsx$/i.test($("file").files[0]?.name || "");
 });
+$("checkEngine").addEventListener("click", async () => {
+  const source = $("source").value, target = $("lang").value;
+  if (source === target) return status("Pilih bahasa tujuan berbeda.");
+  const finish = beginSession();
+  const nativeInfo = globalThis.Translator
+    ? "API penerjemah browser tersedia."
+    : "API penerjemah browser tidak tersedia. Aplikasi memakai OPUS.";
+  let engine;
+  try {
+    const { createTranslator } = await import("/local.mjs?v=14.7");
+    engine = await createTranslator(source, target, status, undefined,
+      message => retryDownload(nativeInfo + "\n" + message));
+    const sample = { ja:"おはようございます。", en:"Good morning.", id:"Selamat pagi.",
+      zh:"早上好。", "zh-TW":"早安。", ko:"좋은 아침입니다.", de:"Guten Morgen.",
+      ar:"صباح الخير", ru:"Доброе утро.", th:"สวัสดีตอนเช้า", vi:"Chào buổi sáng.",
+      fr:"Bonjour.", es:"Buenos días." }[source];
+    const result = (await engine.translate(sample)).trim();
+    status(nativeInfo + "\n" + (result && result !== sample
+      ? "Uji berhasil. " + sample + " → " + result
+      : "Mesin aktif, tetapi kalimat uji tidak berubah."));
+  } catch (err) {
+    status(nativeInfo + "\n" + err.message);
+  } finally {
+    finish();
+    await engine?.close?.();
+  }
+});
+
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const file = $("file").files[0],
@@ -112,7 +140,7 @@ $("form").addEventListener("submit", async (e) => {
   try {
     status("Menyiapkan penerjemah…");
     const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.6");
+      await import("/local.mjs?v=14.7");
     engine = await createTranslator(source, target, status, undefined, retryDownload);
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
     if (ext === "xlsx") {
@@ -141,7 +169,7 @@ $("form").addEventListener("submit", async (e) => {
         "Excel selesai. Rumus dipertahankan.",
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.6");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.7");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
