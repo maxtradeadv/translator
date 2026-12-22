@@ -157,3 +157,30 @@ test("language check stops on first failure and reports incomplete OPUS files", 
   }, () => {}, assert.fail, undefined, false, true), /Belum selesai: encoder.onnx/);
   assert.equal(calls, 1);
 });
+
+test("verified browser survives a bad segment without another model download", async t => {
+  let closed = 0, transient = true;
+  globalThis.Translator = {
+    availability: async () => "available",
+    create: async () => ({
+      translate: async text => {
+        if (text === "bad") return "";
+        if (text === "retry" && transient) {
+          transient = false;
+          throw Error("temporary");
+        }
+        return "translated " + text;
+      },
+      destroy() { closed++; },
+    }),
+  };
+  t.after(() => delete globalThis.Translator);
+  const engine = await createTranslator("ja","id", () => {}, assert.fail);
+  assert.equal(await engine.translate("test"), "translated test");
+  assert.equal(await engine.translate("retry"), "translated retry");
+  await assert.rejects(engine.translate("bad"), {code: "SEGMENT_FAILED"});
+  assert.equal(await engine.translate("next"), "translated next");
+  assert.equal(closed, 0);
+  await engine.close();
+  assert.equal(closed, 1);
+});

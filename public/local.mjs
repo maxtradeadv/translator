@@ -29,15 +29,26 @@ export async function createTranslator(source, target, status, loadOpus = openOp
   // Keep a working browser stage even if the other language needs OPUS.
   async function stage(a,b,model) {
     if (!model) return open(a,b);
-    let fallback;
+    let fallback, verified = false;
     return {
       async translate(text) {
         if (model) {
-          try {
-            const result = await model.translate(text, {signal:AbortSignal.timeout(30000)});
-            if (result?.trim()) return result;
-          } catch {
-            // Retry only this stage with its original input.
+          if (!text.trim()) return text;
+          // A single unsupported PDF fragment must not replace a working engine.
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const result = await model.translate(text, {signal:AbortSignal.timeout(30000)});
+              if (result?.trim()) {
+                verified = true;
+                return result;
+              }
+            } catch (error) {
+              if (error.name === "TimeoutError" || error.name === "QuotaExceededError") break;
+            }
+          }
+          if (verified) {
+            throw Object.assign(new Error("Bagian teks ini tidak dapat diterjemahkan."),
+              {code: "SEGMENT_FAILED"});
           }
           model.destroy();
           model = null;
