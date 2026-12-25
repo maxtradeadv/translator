@@ -43,7 +43,7 @@ jobs:
       - name: Verify live page
         run: |
           for attempt in $(seq 1 8); do
-            if curl -fsSL --max-time 20 https://translator.maxsave.workers.dev/ -o /tmp/translator.html && grep -Fq 'app.js?v=14.11"' /tmp/translator.html; then
+            if curl -fsSL --max-time 20 https://translator.maxsave.workers.dev/ -o /tmp/translator.html && grep -Fq 'app.js?v=15.0"' /tmp/translator.html; then
               echo "Live page verified"
               exit 0
             fi

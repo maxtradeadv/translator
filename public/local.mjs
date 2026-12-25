@@ -1,9 +1,33 @@
-const modelIds={'ja-en':'Xenova/opus-mt-ja-en','en-ja':'Xenova/opus-mt-en-jap','id-en':'Xenova/opus-mt-id-en','en-id':'Xenova/opus-mt-en-id'};
+export const modelIds = Object.freeze({
+  "ja-en":"Xenova/opus-mt-ja-en", "en-ja":"Xenova/opus-mt-en-jap",
+  "id-en":"Xenova/opus-mt-id-en", "en-id":"Xenova/opus-mt-en-id",
+  "zh-en":"Xenova/opus-mt-zh-en", "en-zh":"Xenova/opus-mt-en-zh",
+  "ko-en":"Xenova/opus-mt-ko-en", "en-ko":"Xenova/opus-mt-en-ko",
+  "de-en":"Xenova/opus-mt-de-en", "en-de":"Xenova/opus-mt-en-de",
+  "ar-en":"Xenova/opus-mt-ar-en", "en-ar":"Xenova/opus-mt-en-ar",
+  "ru-en":"Xenova/opus-mt-ru-en", "en-ru":"Xenova/opus-mt-en-ru",
+  "th-en":"Xenova/opus-mt-th-en", "en-th":"Xenova/opus-mt-en-th",
+  "vi-en":"Xenova/opus-mt-vi-en", "en-vi":"Xenova/opus-mt-en-vi",
+  "fr-en":"Xenova/opus-mt-fr-en", "en-fr":"Xenova/opus-mt-en-fr",
+  "es-en":"Xenova/opus-mt-es-en", "en-es":"Xenova/opus-mt-en-es",
+});
 const modelPairs=new Set(Object.keys(modelIds));
-function routeFor(source, target) {
-  return source === "en" || target === "en"
-    ? [source + "-" + target]
-    : [source + "-en", "en-" + target];
+const modelLanguage = language => language === "zh-TW" ? "zh" : language;
+const browserLanguage = language => language === "zh-TW" ? "zh-Hant" : language;
+export function routeFor(source, target) {
+  const from = modelLanguage(source), to = modelLanguage(target);
+  if (from === to) return [];
+  return from === "en" || to === "en"
+    ? [from + "-" + to]
+    : [from + "-en", "en-" + to];
+}
+let openccModule;
+async function chineseConverter(from, to) {
+  openccModule ??= import("https://cdn.jsdelivr.net/npm/opencc-js@1.3.1/+esm");
+  const api = await openccModule;
+  const create = api.Converter ?? api.default?.Converter ?? api.default?.default?.Converter;
+  if (typeof create !== "function") throw Error("Konverter aksara Mandarin tidak tersedia.");
+  return create({ from, to });
 }
 
 export async function createTranslator(source, target, status, loadOpus = openOpus, retryDownload) {
@@ -62,23 +86,43 @@ export async function createTranslator(source, target, status, loadOpus = openOp
       },
     };
   }
-  const direct = await native(source,target);
-  if (direct || source === "en" || target === "en" || !globalThis.Translator)
-    return stage(source,target,direct);
-  const first = await native(source,"en");
-  const second = await native("en",target);
+  const sourceTag = browserLanguage(source), targetTag = browserLanguage(target);
+  const direct = await native(sourceTag,targetTag);
+  if (direct) return stage(sourceTag,targetTag,direct);
+
+  const from = modelLanguage(source), to = modelLanguage(target);
+  const toSimple = source === "zh-TW" ? await chineseConverter("tw","cn") : null;
+  const toTraditional = target === "zh-TW" ? await chineseConverter("cn","tw") : null;
+  const route = routeFor(source,target);
+  if (!route.length) {
+    return {
+      async translate(text) { return toTraditional ? toTraditional(text) : toSimple ? toSimple(text) : text; },
+      async close() {},
+    };
+  }
+  if (route.some(pair => !modelPairs.has(pair)))
+    throw Error("Rute bahasa ini belum tersedia di mesin lokal.");
   let left, right;
   try {
-    left = await stage(source,"en",first);
-    right = await stage("en",target,second);
+    if (route.length === 1) left = await stage(from,to,null);
+    else {
+      const first = await native(sourceTag,"en");
+      const second = await native("en",targetTag);
+      left = await stage(from,"en",first);
+      right = await stage("en",to,second);
+    }
   } catch (error) {
     await left?.close();
-    second?.destroy();
+    right?.close?.();
     throw error;
   }
   return {
-    async translate(text) { return right.translate(await left.translate(text)); },
-    async close() { await Promise.all([left.close(), right.close()]); },
+    async translate(text) {
+      const input = toSimple ? toSimple(text) : text;
+      const translated = right ? await right.translate(await left.translate(input)) : await left.translate(input);
+      return toTraditional ? toTraditional(translated) : translated;
+    },
+    async close() { await Promise.all([left?.close(), right?.close()]); },
   };
 }
 
@@ -211,5 +255,108 @@ async function openOpus(source, target, status, retryDownload) {
   };
 }
 const NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
-export async function translateWorkbook(buffer,translate,progress){const {default:JSZip}=await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');const zip=await JSZip.loadAsync(buffer);const parser=new DOMParser(),serializer=new XMLSerializer();const docs=[];const tasks=[];const parse=async name=>{const doc=parser.parseFromString(await zip.file(name).async('string'),'application/xml');if(doc.getElementsByTagName('parsererror').length)throw Error('XML workbook invalid');docs.push([name,doc]);return doc};const add=t=>{if(t&&/\p{L}/u.test(t.textContent)&&t.textContent.trim())tasks.push(t)};if(zip.file('xl/sharedStrings.xml')){const d=await parse('xl/sharedStrings.xml');for(const si of d.getElementsByTagNameNS(NS,'si')){const children=Array.from(si.children);if(children.length===1&&children[0].localName==='t')add(children[0])}}for(const name of Object.keys(zip.files).filter(n=>/^xl\/worksheets\/[^/]+\.xml$/.test(n))){const d=await parse(name);for(const c of d.getElementsByTagNameNS(NS,'c')){if(c.getAttribute('t')!=='inlineStr'||c.getElementsByTagNameNS(NS,'f').length)continue;const is=c.getElementsByTagNameNS(NS,'is')[0];if(is&&is.children.length===1&&is.children[0].localName==='t')add(is.children[0])}}if(!tasks.length)throw Error('Tidak ditemukan sel teks biasa yang dapat diterjemahkan.');const cache=new Map();for(const [i,t] of tasks.entries()){const original=t.textContent;if(!cache.has(original)){let result='';for(const part of original.match(/[\s\S]{1,350}/gu)||[])result+=await translate(part);cache.set(original,result)}t.textContent=cache.get(original);progress(i+1,tasks.length)}for(const [name,doc] of docs)zip.file(name,serializer.serializeToString(doc));return zip.generateAsync({type:'uint8array',compression:'DEFLATE'})}
+async function translateChunks(value, translate) {
+  let result = "";
+  for (const part of value.match(/[\s\S]{1,350}/gu) || []) result += await translate(part);
+  return result;
+}
+async function translateTextNodes(nodes, translate, progress) {
+  const tasks = nodes.filter(node => {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement)
+      if (parent.localName === "rPh") return false;
+    return /\p{L}/u.test(node.textContent) && node.textContent.trim();
+  });
+  if (!tasks.length) throw Error("Tidak ditemukan sel teks biasa yang dapat diterjemahkan.");
+  const cache = new Map();
+  for (const [index, node] of tasks.entries()) {
+    const original = node.textContent;
+    if (!cache.has(original)) cache.set(original, await translateChunks(original, translate));
+    node.textContent = cache.get(original);
+    progress(index + 1, tasks.length);
+  }
+  return tasks.length;
+}
+export async function translateWorkbook(buffer, translate, progress = () => {}) {
+  const { default: JSZip } = await import("https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm");
+  const zip = await JSZip.loadAsync(buffer);
+  const parser = new DOMParser(), serializer = new XMLSerializer(), docs = [];
+  const parse = async name => {
+    const doc = parser.parseFromString(await zip.file(name).async("string"), "application/xml");
+    if (doc.getElementsByTagName("parsererror").length) throw Error("XML workbook invalid.");
+    docs.push([name, doc]);
+    return doc;
+  };
+  const nodes = [];
+  if (zip.file("xl/sharedStrings.xml")) {
+    const doc = await parse("xl/sharedStrings.xml");
+    for (const item of doc.getElementsByTagNameNS(NS, "si"))
+      nodes.push(...item.getElementsByTagNameNS(NS, "t"));
+  }
+  const sheetFiles = Object.keys(zip.files).filter(name => /^xl\/worksheets\/[^/]+\.xml$/.test(name));
+  for (const name of sheetFiles) {
+    const doc = await parse(name);
+    for (const cell of doc.getElementsByTagNameNS(NS, "c")) {
+      if (cell.getAttribute("t") !== "inlineStr" || cell.getElementsByTagNameNS(NS, "f").length) continue;
+      const inline = cell.getElementsByTagNameNS(NS, "is")[0];
+      if (inline) nodes.push(...inline.getElementsByTagNameNS(NS, "t"));
+    }
+  }
+  if (!sheetFiles.length) throw Error("Worksheet tidak ditemukan di file Excel.");
+  const translated = await translateTextNodes(nodes, translate, progress);
+  for (const [name, doc] of docs) zip.file(name, serializer.serializeToString(doc));
+  return { bytes: await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }), sheets: sheetFiles.length, translated };
+}
+
+export async function translateLegacyWorkbook(buffer, extension, translate, progress = () => {}, loadXlsx = () => import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs")) {
+  const module = await loadXlsx();
+  const XLSX = module.default ?? module;
+  const workbook = XLSX.read(buffer, { type: "array", cellStyles: true, bookVBA: true });
+  const cells = [];
+  for (const name of workbook.SheetNames) {
+    const sheet = workbook.Sheets[name];
+    for (const address of Object.keys(sheet)) {
+      if (address.startsWith("!")) continue;
+      const cell = sheet[address];
+      if (cell && !cell.f && typeof cell.v === "string" && /\p{L}/u.test(cell.v) && cell.v.trim()) cells.push(cell);
+    }
+  }
+  if (!workbook.SheetNames.length) throw Error("Worksheet tidak ditemukan di file Excel.");
+  if (!cells.length) throw Error("Tidak ditemukan sel teks biasa yang dapat diterjemahkan.");
+  const cache = new Map();
+  for (const [index, cell] of cells.entries()) {
+    if (!cache.has(cell.v)) cache.set(cell.v, await translateChunks(cell.v, translate));
+    cell.v = cache.get(cell.v);
+    progress(index + 1, cells.length);
+  }
+  const csv = extension === "csv";
+  const hasMacros = !!workbook.vbaraw;
+  const outputExtension = csv ? "csv" : hasMacros ? "xlsm" : "xlsx";
+  const output = XLSX.write(workbook, {
+    bookType: csv ? "csv" : hasMacros ? "xlsm" : "xlsx",
+    type: csv ? "string" : "array",
+    cellStyles: true,
+    bookVBA: hasMacros,
+    compression: true,
+  });
+  const bytes = csv ? new TextEncoder().encode(output) : output instanceof Uint8Array ? output : new Uint8Array(output);
+  const note = csv
+    ? "CSV selesai. Format file tetap CSV."
+    : hasMacros
+      ? "File dikonversi ke XLSM agar makro yang terbaca ikut disertakan; periksa kembali fitur khusus workbook."
+      : "File dikonversi ke XLSX. Periksa kembali format lanjutan, chart, tautan, dan fitur khusus workbook.";
+  return { bytes, sheets: workbook.SheetNames.length, translated: cells.length, extension: outputExtension, note };
+}
+
+const OOXML_WORKBOOK_EXTENSIONS = new Set(["xlsx", "xlsm", "xltx", "xltm"]);
+const LEGACY_WORKBOOK_EXTENSIONS = new Set(["xls", "xlsb", "xlt", "csv"]);
+export const EXCEL_EXTENSIONS = Object.freeze([...OOXML_WORKBOOK_EXTENSIONS, ...LEGACY_WORKBOOK_EXTENSIONS]);
+export async function translateSpreadsheet(buffer, extension, translate, progress = () => {}) {
+  if (OOXML_WORKBOOK_EXTENSIONS.has(extension)) {
+    const result = await translateWorkbook(buffer, translate, progress);
+    return { ...result, extension, note: "Format dan rumus workbook dipertahankan." };
+  }
+  if (LEGACY_WORKBOOK_EXTENSIONS.has(extension))
+    return translateLegacyWorkbook(buffer, extension, translate, progress);
+  throw Error("Format Excel belum didukung.");
+}
 export async function extractPdf(buffer,source='en',status=()=>{}){const pdfjs=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs');pdfjs.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs';const doc=await pdfjs.getDocument({data:new Uint8Array(buffer),isEvalSupported:false}).promise;let ocr;const codes={en:'eng',id:'ind',ja:'jpn',zh:'chi_sim',ko:'kor',de:'deu',fr:'fra',es:'spa', 'zh-TW':'chi_tra',vi:'vie',th:'tha',ms:'msa',tl:'tgl',hi:'hin',bn:'ben',ta:'tam',mr:'mar',ur:'urd',it:'ita',pt:'por',nl:'nld',pl:'pol',sv:'swe',uk:'ukr',cs:'ces',el:'ell',ru:'rus',ar:'ara',tr:'tur',he:'heb'};try{const pages=[];for(let i=1;i<=doc.numPages;i++){const page=await doc.getPage(i),content=await page.getTextContent();let text=content.items.map(x=>(x.str||'')+(x.hasEOL?'\n':' ')).join('');if(text.trim().length<5){status('OCR halaman '+i+' / '+doc.numPages+' — memuat model lokal…');if(!ocr){const {createWorker}=await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/+esm');ocr=await createWorker(codes[source]||'eng',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',logger:m=>status('OCR halaman '+i+' — '+m.status+' '+Math.round((m.progress||0)*100)+'%')})}const base=page.getViewport({scale:1}),scale=Math.min(2.5,2400/Math.max(base.width,base.height)),viewport=page.getViewport({scale});const canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);try{await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;text=(await ocr.recognize(canvas)).data.text;}finally{canvas.width=canvas.height=0}}if(!text.trim())throw Error('OCR tidak menemukan teks pada halaman '+i+'. Periksa kualitas scan dan bahasa asal.');pages.push(text);page.cleanup()}return pages}finally{try{await ocr?.terminate()}finally{await doc.destroy()}}}

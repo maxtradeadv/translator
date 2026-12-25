@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const status = (s) => ($("status").textContent = s);
+const excelExtensions = new Set(["xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "xlt", "csv"]);
 let freeDownloads = false;
 let downloadUrl;
 async function configure() {
@@ -85,7 +86,8 @@ function beginSession() {
 }
 
 $("file").addEventListener("change", () => {
-  $("ocr").closest("label").hidden = /[.]xlsx$/i.test($("file").files[0]?.name || "");
+  const ext = $("file").files[0]?.name.split(".").pop().toLowerCase();
+  $("ocr").closest("label").hidden = excelExtensions.has(ext);
 });
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -101,7 +103,7 @@ $("form").addEventListener("submit", async (e) => {
     return;
   }
   const ext = file.name.split(".").pop().toLowerCase();
-  if (!["xlsx", "pdf"].includes(ext)) {
+  if (!excelExtensions.has(ext) && ext !== "pdf") {
     status("Format belum didukung.");
     return;
   }
@@ -112,8 +114,8 @@ $("form").addEventListener("submit", async (e) => {
   let engine;
   try {
     status("Menyiapkan penerjemah…");
-    const { createTranslator, translateWorkbook } =
-      await import("/local.mjs?v=14.11");
+    const { createTranslator, translateSpreadsheet } =
+      await import("/local.mjs?v=15.0");
     engine = await createTranslator(source, target, status, undefined, retryDownload);
     // Prime the same Japanese → Indonesian engine before processing PDF fragments.
     if (source === "ja" && target === "id") {
@@ -124,16 +126,21 @@ $("form").addEventListener("submit", async (e) => {
       }
     }
     const base = file.name.replace(/\.[^.]+$/, "") + "_" + target;
-    if (ext === "xlsx") {
+    if (excelExtensions.has(ext)) {
       let changed = false, skipped = 0;
-      const out = await translateWorkbook(
+      const out = await translateSpreadsheet(
         await file.arrayBuffer(),
+        ext,
         async (text) => {
           let value;
           try {
             value = await engine.translate(text);
           } catch (error) {
             if (error.code !== "SEGMENT_FAILED") throw error;
+            skipped++;
+            return text;
+          }
+          if (!value?.trim()) {
             skipped++;
             return text;
           }
@@ -144,21 +151,23 @@ $("form").addEventListener("submit", async (e) => {
       );
       if (!changed)
         throw Error("Tidak ada teks Excel yang berubah. Tidak dikenai biaya.");
-      const { default: JSZip } =
-        await import("https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm");
-      const zip = await JSZip.loadAsync(out);
-      const sheets = zip.file(/^xl\/worksheets\/[^/]+\.xml$/).length;
-      if (!sheets) throw Error("Worksheet tidak ditemukan.");
+      const mime = {
+        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
+        xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        xltm: "application/vnd.ms-excel.template.macroEnabled.12",
+        csv: "text/csv;charset=utf-8",
+      }[out.extension] || "application/octet-stream";
       await offer(
-        out,
-        base + ".xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        sheets,
-        "Excel selesai. Rumus dipertahankan." +
+        out.bytes,
+        base + "." + out.extension,
+        mime,
+        out.sheets,
+        "Excel selesai. " + out.translated + " bagian teks diproses. " + out.note +
           (skipped ? " Periksa " + skipped + " bagian teks yang gagal diterjemahkan." : ""),
       );
     } else {
-      const { translatePdf } = await import("/pdf-overlay.mjs?v=14.11");
+      const { translatePdf } = await import("/pdf-overlay.mjs?v=15.0");
       const out = await translatePdf(
         await file.arrayBuffer(),
         engine.translate,
